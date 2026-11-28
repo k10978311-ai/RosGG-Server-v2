@@ -1,2 +1,2 @@
-Region 1 8 2 Private-Server Private-Server play.vokdev.com:25000 play.vokdev.com:25000 play.vokdev.com:25000 10001 
+Region 1 8 2 Private-Server Private-Server ros-play.vokdev.com:25000 ros-play.vokdev.com:25000 ros-play.vokdev.com:25000 10001 
 #network=tel

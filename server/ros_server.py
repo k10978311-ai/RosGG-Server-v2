@@ -993,8 +993,8 @@ def local_state():
     {"yuanbao", "items": [{"prop_id"}], "outfit": {body, wear, weapon, vehicle, theme},
     "recent_got": [prop_id, ...]}."""
     v = load_accounts().get(_inventory_key()) or {}
-    return {"yuanbao": int(v.get("yuanbao", int(os.environ.get("ATHLETE_FREE_YUANBAO", "50000"))
-                                     + int(os.environ.get("ATHLETE_PAY_YUANBAO", "50000")))),
+    return {"yuanbao": int(v.get("yuanbao", int(os.environ.get("ATHLETE_FREE_YUANBAO", "0"))
+                                     + int(os.environ.get("ATHLETE_PAY_YUANBAO", "0")))),
             "items": [{"prop_id": int(i)} for i in v.get("items", [])],
             "outfit": dict(v.get("outfit") or {}),
             "recent_got": [int(x) for x in v.get("recent_got", [])[:RECENT_GOT_LIMIT]]}
@@ -1219,7 +1219,7 @@ def hall_theme_id(saved=None):
 def login_yuanbao():
     if LOGIN_STATE is not None:
         return int(LOGIN_STATE.get("yuanbao", 0))
-    return int(os.environ.get("ATHLETE_FREE_YUANBAO", "50000")) + int(os.environ.get("ATHLETE_PAY_YUANBAO", "50000"))
+    return int(os.environ.get("ATHLETE_FREE_YUANBAO", "0")) + int(os.environ.get("ATHLETE_PAY_YUANBAO", "0"))
 
 
 def _seed_currencies():
@@ -1293,9 +1293,9 @@ def athlete_create_message():
         "baseCharacterType": struct.pack("<I", char_type),
         "dtsAppearanceGender": struct.pack("<i", current_gender()),
         "freeYuanbao": struct.pack("<q", login_yuanbao() if LOGIN_STATE is not None
-                                   else int(os.environ.get("ATHLETE_FREE_YUANBAO", "50000"))),
+                                   else int(os.environ.get("ATHLETE_FREE_YUANBAO", "0"))),
         "payYuanbao": struct.pack("<q", 0 if LOGIN_STATE is not None
-                                  else int(os.environ.get("ATHLETE_PAY_YUANBAO", "50000"))),
+                                  else int(os.environ.get("ATHLETE_PAY_YUANBAO", "0"))),
         **({"dtsAppearancePackage": _encode_appearance_pkg(bwdefs, _all_appearance_ids(), 20000)}
            if os.environ.get("UNLOCK_ALL", "calls") == "stream" else {}),
         "dtsRos2RepertoryPackage": _encode_pkg_items(bwdefs, seed, cap),

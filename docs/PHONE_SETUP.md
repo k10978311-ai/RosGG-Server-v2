@@ -16,7 +16,7 @@ Result: phone logs in with Guest, loads the lobby (hall in ~32 s), hero + curren
 
 ## Lobby data fixed (2026-11-18, verified on phone)
 - Login sends `onUpdateLuckyCarnivalData`, `gmsyncRedPoints`, `onAccumulateChargeUpdate`, `syncMonthPayRebateSpecialAwardInfo` (awards={}, status=[0]*32) -> lobby startup errors gone.
-- Athlete props `freeYuanbao` / `payYuanbao` (env ATHLETE_FREE_YUANBAO / ATHLETE_PAY_YUANBAO, default 50000 each) -> diamonds show 100000 in Supply/Store.
+- Athlete props `freeYuanbao` / `payYuanbao` (env ATHLETE_FREE_YUANBAO / ATHLETE_PAY_YUANBAO, default 0 each since 2026-11-29: new players start with no diamonds; was 50000 each).
 
 ## Session stability (verified)
 - Relog loop every 20-90 s was caused by the server heartbeat (REASON_CORRUPTED_PACKET "illegal wastage count"), not by the inactivity timer. HALL_HEARTBEAT=0 -> stable 4+ min in the lobby.

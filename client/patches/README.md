@@ -10,11 +10,12 @@ through the team's private drive. Put the APK in its version folder as `game.apk
 | Folder | What |
 |---|---|
 | `VERSIONS.md` | one line per version |
-| `v001…v005/` | history of the builds so far |
+| `v001…v006/` | history of the builds so far (v006: second package `com.netease.chiji.dev`, "RoS Dev") |
 | `new_patch.ps1` | register a signed build as the next version (writes PATCH.md + VERSIONS.md) |
 | `install_patch.ps1` | install `vNNN/game.apk` on LDPlayer / phone, records it in `CURRENT.local.md` |
 | `../patch_tools/` | NeoX npk/marshal tools, host patcher, URL scanner, signer script |
 | `../apk_build/rewrite_hosts.py` | `.lan` → `*.vokdev.com` same-length rewrite (public build) |
+| `../apk_build/rename_package.py` | own package name (`com.netease.chiji.<suffix>`) so a dev client installs next to the normal one; see v006 `PATCH.md` |
 | `../smali_patch/` | TrustAll smali + network_security_config (phone trusts the test CA) |
 
 ## Build a new patch
