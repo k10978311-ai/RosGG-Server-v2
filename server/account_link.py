@@ -69,6 +69,16 @@ def note_login(username):
     return _login_uid
 
 
+def login_gid():
+    """The player's own gid, or None without a login uid (current_gid then gives one shared default,
+    which must not become a friends or squad identity)."""
+    if os.environ.get("CBP_GID"):
+        return int(os.environ["CBP_GID"])
+    if _login_uid and _login_uid.isdigit():
+        return int(_login_uid)
+    return None
+
+
 def current_gid():
     """Player gid for entity properties: the logged-in uid, or the fixed default."""
     if os.environ.get("CBP_GID"):

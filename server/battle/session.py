@@ -60,6 +60,7 @@ class HallMatchSession:
 
     def __init__(self, gate):
         self._gate = gate
+        self._pending = {}          # addr -> timer handle of the match entry START scheduled
 
     def handle(self, name, rd, addr, *, athlete_method, py, hall_team_member):
         """Return reply bytes, or None if this module does not own the method."""
@@ -108,7 +109,7 @@ class HallMatchSession:
             if bf is not None:
                 self._gate._handoff_bf[addr] = bytes(bf)
             if os.environ.get("BATTLE_ENTER", "on") == "on":
-                asyncio.get_event_loop().call_later(
+                self._pending[addr] = asyncio.get_event_loop().call_later(
                     float(os.environ.get("BATTLE_DELAY", "3")),
                     self._gate._enter_battle,
                     addr,
@@ -117,6 +118,9 @@ class HallMatchSession:
             return athlete_method("syncMatchState", struct.pack("<hqB", 2, now, 0) + py(None))
 
         if name in _CANCEL_START:
+            handle = self._pending.pop(addr, None)
+            if handle is not None:
+                handle.cancel()                 # START then Cancel within BATTLE_DELAY
             gid = account_link.current_gid()
             print(f"      [BASEAPP] {name} -> not ready + NONE")
             return (
@@ -264,7 +268,12 @@ class MatchSession:
         def _safe():
             if self.closed:
                 return
+            # The gateway keeps the "current player" in globals and other players' keepalives switch
+            # them: load this match's player first (results are recorded for the current account).
+            enter = getattr(getattr(self, "gate", None), "_enter_addr", None)
             try:
+                if enter is not None:
+                    enter(self.addr)
                 callback(*args, **kwargs)
             except Exception as e:
                 self._log(f"      [BATTLE SESSION] timeline callback failed: {e!r}")

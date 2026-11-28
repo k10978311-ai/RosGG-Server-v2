@@ -146,8 +146,12 @@ def handle(gate, addr, name, rd, me, call):
         text = rd.string().strip().lower()
         found = []
         for key, row in local_store.load(STORE).items():
-            if key.startswith("p:") and text and text in str(row.get("nickname", "")).lower() and int(key[2:]) != gid:
-                found.append((str(row["nickname"]).lower() != text, int(key[2:])))
+            if not key.startswith("p:") or not text or int(key[2:]) == gid:
+                continue
+            name_lower = str(row.get("nickname", "")).lower()
+            by_id = text == key[2:]             # the box is labelled "Enter Player's ID"
+            if by_id or text in name_lower:
+                found.append((not (by_id or name_lower == text), int(key[2:])))
         _log("search %r -> %d player(s)" % (text, len(found[:MAX_RESULTS])))
         return call("onSearchPlayerByName", abstracts([g for _, g in sorted(found)[:MAX_RESULTS]]))
 

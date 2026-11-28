@@ -19,17 +19,19 @@ unchanged: `handle` returns None whenever it does not own the request.
 import json
 import os
 import struct
+import time
 
 import athlete_requests
 import social
 
 TEAM_SIZE = 4
 INVITE_SECS = 30
+INVITE_GRACE = 5                # the accept may leave the client just before the countdown ends
 
 REQUESTS = frozenset((
     "createHallTeam", "inviteHallTeamPlayer", "acceptHallTeamInvitation", "refuseHallTeamInvitation",
     "ignoreHallTeamInvitation", "leaveHallTeam", "kickHallTeamMember", "getReadyForBattleGround",
-    "notReadyForBattleGround", "matchBattleGround", "assignHallTeamLeader", "playHallTeamAnimation"))
+    "notReadyForBattleGround", "matchBattleGround", "cancelMatchBattleGround", "assignHallTeamLeader", "playHallTeamAnimation"))
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "extract", "hall_team_anims.json"),
           encoding="utf-8") as _fh:
@@ -39,7 +41,7 @@ try:                      # survives importlib.reload
     TEAMS
 except NameError:
     TEAMS = {}            # team id -> {"id", "mode", "leader", "members": {gid: address}}
-    INVITES = {}          # invited gid -> {team ids}
+    INVITES = {}          # invited gid -> {team id: time invited}
     _NEXT = [1]
 
 
@@ -149,12 +151,23 @@ def _start_match(gate, team, leader, call, schedule):
     """The leader pressed START: the other members go into the same match."""
     now = int(athlete_requests.game_now())
     matching = call("syncMatchState", struct.pack("<hqB", 2, now, 0) + athlete_requests.py(None))
+    pending = team.setdefault("pending", {})
     for other in _others(team, leader):
         addr = team["members"][other]
         if social.push(gate, other, matching):
             gate._handoff_bf[addr] = bytes(gate._last_bf[addr])
-            schedule(float(os.environ.get("BATTLE_DELAY", "3")), gate._enter_battle, addr)
+            pending[other] = schedule(float(os.environ.get("BATTLE_DELAY", "3")), gate._enter_battle, addr)
             _log("team %d start: %d follows the leader" % (team["id"], other))
+
+
+def _cancel_match(gate, team, call):
+    """The leader cancelled: stop the members' pending entries and tell them matching stopped."""
+    stopped = call("syncMatchState", struct.pack("<hqB", 0, 0, 0) + athlete_requests.py(None))
+    for other, handle_ in team.pop("pending", {}).items():
+        if handle_ is not None:
+            handle_.cancel()
+        if other in team["members"]:
+            social.push(gate, other, call("syncReadyState", struct.pack("<QBB", other, 0, 0)) + stopped)
 
 
 def handle(gate, addr, name, rd, gid, nickname, call, schedule):
@@ -193,14 +206,15 @@ def handle(gate, addr, name, rd, gid, nickname, call, schedule):
                       + struct.pack("<iQi", team["mode"], gid, INVITE_SECS) + athlete_requests.blob(""))
         sent = social.push(gate, target, invite)
         if sent:
-            INVITES.setdefault(target, set()).add(team["id"])
+            INVITES.setdefault(target, {})[team["id"]] = time.time()
         _log("%d invites %d to team %d (%s)" % (gid, target, team["id"], "sent" if sent else "not reachable"))
         return reply
 
     if name == "acceptHallTeamInvitation":
         wanted = struct.unpack_from("<q", rd.b, 0)[0]
         target = TEAMS.get(wanted)
-        invited = wanted in INVITES.get(gid, ())
+        sent_at = INVITES.get(gid, {}).get(wanted)
+        invited = sent_at is not None and time.time() - sent_at <= INVITE_SECS + INVITE_GRACE
         INVITES.pop(gid, None)
         if not invited or target is None or gid in target["members"] or len(target["members"]) >= TEAM_SIZE:
             return b""
@@ -258,8 +272,13 @@ def handle(gate, addr, name, rd, gid, nickname, call, schedule):
         return _ready(gate, team, gid, 1, call)
     if name == "notReadyForBattleGround":
         if team["leader"] == gid:
+            _cancel_match(gate, team, call)
             return None
         return _ready(gate, team, gid, 0, call)
+    if name == "cancelMatchBattleGround":
+        if team["leader"] == gid:
+            _cancel_match(gate, team, call)
+        return None
     if name == "matchBattleGround":
         if team["leader"] != gid:
             return b""

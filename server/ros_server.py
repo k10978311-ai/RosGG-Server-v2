@@ -1501,12 +1501,13 @@ class GateUDP(asyncio.DatagramProtocol):
         """The client sent nothing for PEER_TIMEOUT seconds (emulator crash, app killed, network
         gone). Without this the keepalive resent every unacked packet every 0.5 s forever (2026-11-28:
         40 764 resends over an hour to a crashed LDPlayer). Stop the keepalive and resends, and end
-        its match once; a later login starts a fresh channel."""
+        its match once; a later login starts a fresh channel. The unacked packets are kept: a client
+        that was only stalled (hall scene loading can block over a minute) speaks again, the
+        keepalive restarts and resends them, or it would wait for the missing packets forever."""
         print(f"      [SESSION] {addr}: no packet for {silent:.0f}s -> client gone; keepalive stopped, "
-              f"{len(self._unacked_packets.get(addr, {}))} unacked dropped")
+              f"{len(self._unacked_packets.get(addr, {}))} unacked kept")
         self._ka_gens[addr] = self._ka_gens.get(addr, 0) + 1
         self.__dict__.get("_keepalive_started", set()).discard(addr)
-        self._unacked_packets.pop(addr, None)
         self._last_recv.pop(addr, None)
         if self._in_battle.get(addr):
             self._abandon_match(addr, "client gone")
@@ -2548,8 +2549,8 @@ class GateUDP(asyncio.DatagramProtocol):
                     _bw_blob(b"I_NOT_AVAILABLE") + struct.pack("<iiii", currency, pkg, 0, 0))
 
             # Squads (server/teams.py); None leaves the request to the solo hall code below.
-            if name in teams.REQUESTS and account_link.current_gid():
-                reply = teams.handle(self, addr, name, rd, int(account_link.current_gid()), get_account_name(),
+            if name in teams.REQUESTS and account_link.login_gid():
+                reply = teams.handle(self, addr, name, rd, account_link.login_gid(), get_account_name(),
                                      athlete_method,
                                      lambda delay, fn, *a: asyncio.get_event_loop().call_later(delay, fn, *a))
                 if reply is not None:
@@ -2828,12 +2829,12 @@ class GateUDP(asyncio.DatagramProtocol):
             if name in RANK_REQUESTS:
                 return self._rank_reply(addr, name, rd)
 
-            # Friends (server/social.py). Without a linked account there is no gid: empty lists.
+            # Friends (server/social.py). Without a login uid there is no identity: empty lists.
             if name in social.REQUESTS:
-                gid = account_link.current_gid()
+                gid = account_link.login_gid()
                 if gid:
                     linked = account_link.current() or {}
-                    me = {"gid": int(gid), "nickname": get_account_name(),
+                    me = {"gid": gid, "nickname": get_account_name(),
                           "characterType": int(get_account_char()),
                           "nationalFlag": linked.get("national_flag") or "",
                           "portrait": linked.get("portrait") or ""}
