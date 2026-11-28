@@ -378,9 +378,17 @@ def result_call(rank, total, gid, nickname, kills=0, collected=0, move=0):
     """onBattleGroundResult for a solo player (no GP or exp is granted, so the reward rows are 0)."""
     import pickle
     banner = BANNER_WIN_SINGLE if rank == 1 else BANNER_LOSE_SINGLE_TOP10 if rank <= 10 else BANNER_LOSE
-    row = {"gps": (0, 0, 0, 0, 0, 0), "dailyFirstGameReward": (0, 1), "randomGP": 0, "GPMul": 1, "exp": 0,
+    # UIBattlegroundsResultGold.showResult (client/frida/payloads/result_gold_keys.py, 2026-11-28):
+    # row = results.get(BigWorld.player().gid); row['getGPs'] = (totalGP, rate, avgGP, getGP, piece),
+    # row['randomGP'], row.get('exp', 0); per member row['nickname'], row['kill'], row['getGPs'][0..1].
+    # The older UIBattlegroundsResult keys (gps, dailyFirstGameReward, GPMul ...) stay for that screen.
+    row = {"getGPs": (0, 0, 0, 0, 0), "randomGP": 0, "exp": 0,
+           "gps": (0, 0, 0, 0, 0, 0), "dailyFirstGameReward": (0, 1), "GPMul": 1,
            "nickname": nickname, "name": nickname, "kill": kills, "score": 0, "moveDis": move,
-           "collectCount": collected, "healTeammate": 0, "nationalFlag": ""}
+           "collectCount": collected, "healTeammate": 0, "nationalFlag": "",
+           # UIBattlegroundsResult.showResult subscripts these too (client_frida result_ui_keys,
+           # 2026-11-28; run 5: KeyError 'randomScore' at line 708 left the member row empty).
+           "randomScore": 0, "dtsNameplateAppearance": 0, "newPrizeMatchScore": 0, "oldPrizeMatchScore": 0}
     args = (i32(RESULT_GAME_TYPE) + i8(1) + i32(rank) + i32(total) + i32(banner)
             + bwdefs.blob(pickle.dumps({gid: row}, protocol=2)) + bwdefs.blob(pickle.dumps({}, protocol=2)))
     if os.environ.get("RESULT_CM_INDEX"):         # override if the +3 client index offset is wrong here
@@ -396,7 +404,8 @@ def hp_messages(hp, max_hp=None):
         out += prop_update("BattleGroundAvatar", AVATAR_ID, "maxHp", i32(max_hp))
     return (out + prop_update("BattleGroundAvatar", AVATAR_ID, "hp", i32(hp))
             + prop_update("BattleGroundAvatar", AVATAR_ID, "actualHP", i32(hp)))
-ZONE_AUTO = os.environ.get("ZONE_AUTO", "on") != "off"               # start the zone after the landing
+# Legacy zone after the landing. Off: battle/modules/zone.py runs the same client stages (one zone).
+ZONE_AUTO = os.environ.get("ZONE_AUTO", "off") == "on"
 
 
 def _toward(center, target, limit):
@@ -483,7 +492,10 @@ def board_messages(map_id, center):
 AVATAR_ID = int(os.environ.get("AVATAR_ID", "10003"))
 # client index - raw .def index, measured per method where it differs from the entity default
 # (onAddItemToTemporary ran when sending raw 420 + 2... see docs/LOBBY_FINDINGS.md section 10)
-CM_DELTAS = {"BattleGroundAvatar": {"onAddItem": 2}}
+# Measured: raw 419 onAddItem is client index +2; sent 267 (raw 264 onBattleGroundResult + 3) ran raw 265
+# onBattleGroundGoldBattleResult (run 2, 2026-11-28: _showGoldArenaResult traceback, FailedUnpickle,
+# casual-points panel), so 263..265 are +2 too. +3 holds from raw 745 (onPickUpPropEntity).
+CM_DELTAS = {"BattleGroundAvatar": {"onAddItem": 2, "onBattleGroundDie": 2, "onBattleGroundResult": 2}}
 PROP_BASE = 30000
 _CACHE = {}
 
@@ -539,6 +551,29 @@ def entity_method(eid, entity, name, args=b""):
     return client_call(entity, name, eid, args)
 
 
+# The client's BattleGroundAvatar exposed-method table is EXPOSED_SHIFT entries ahead of the raw .def
+# list from EXPOSED_SHIFT_FROM up. One rule for every decoder (battle/requests.py imports these).
+# Measured from LDPlayer run 2026-11-27 (every Avatar request parsed against its .def signature):
+# unshifted up to wire 171 (onGetFallDamage 88, verifyClientValue 150 x68, verifyClientWeaponValue
+# 152, logAnticheatValue 169, verifyCurrentWeaponProperty 171) and +2 from wire 199
+# (reqFallFollowCurrentInfo 199, setPerspectPlayers 207, onRecvClientFPS 291, jumpEnd 306,
+# onRecvClientFrameLevel 327, syncDtsWeaponOperate 351). The step lies in 172..198 (no traffic there
+# yet; chooseParachute/chooseGlider, raw 188/189, are in it), so 180 is the working value. The Jump
+# button is requestGetOffPlane at wire 77, unshifted. Override with EXPOSED_SHIFT_FROM / EXPOSED_SHIFT.
+EXPOSED_SHIFT = int(os.environ.get("EXPOSED_SHIFT", "2"))
+EXPOSED_SHIFT_FROM = int(os.environ.get("EXPOSED_SHIFT_FROM", "180"))
+
+
+def avatar_raw_index(wire_k):
+    """Raw .def exposed index for a BattleGroundAvatar client (wire) index."""
+    return wire_k - EXPOSED_SHIFT if wire_k >= EXPOSED_SHIFT_FROM else wire_k
+
+
+def avatar_wire_index(raw_k):
+    """Client (wire) index for a raw BattleGroundAvatar exposed index (inverse of the above)."""
+    return raw_k + EXPOSED_SHIFT if raw_k >= EXPOSED_SHIFT_FROM else raw_k
+
+
 def decode_request(msgid, payload):
     """(eid, entity, method name, arg bytes) for a client cell-method call, or None."""
     if not (0x80 <= msgid <= 0xBF) or len(payload) < 4:
@@ -556,13 +591,8 @@ def decode_request(msgid, payload):
             return eid, entity, "exposed#%d+?" % j, args
         k = eff + ((j - eff) << 8) + args[0]
         args = args[1:]
-    # Measured: the client's BattleGroundAvatar exposed table is 2 entries ahead of the raw .def list at
-    # least from index 205 up (onRecvClientFPS(30) arrived as 291 = raw 289, setPerspectPlayers([]) as
-    # 207 = raw 205); `fire` (52) decoded right, so the shift starts between 53 and 205.
-    # 2026-11-21: requestGetOffPlane (77) and verifyClientValue (150) arrive unshifted, so the shift
-    # starts in 151..207; 180 until measured.
-    if entity == "BattleGroundAvatar" and k >= int(os.environ.get("EXPOSED_SHIFT_FROM", "180")):
-        k -= int(os.environ.get("EXPOSED_SHIFT", "2"))
+    if entity == "BattleGroundAvatar":
+        k = avatar_raw_index(k)
     if k >= len(tab):
         return eid, entity, "exposed#%d" % k, args
     return eid, entity, tab[k][0], args

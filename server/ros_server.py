@@ -18,9 +18,12 @@ import lobby_topup  # Top-Up packs -> diamonds, no payment (server/lobby_topup.p
 import lobby_vip  # VIP Privilege screen data and reward claims (server/lobby_vip.py)
 import pickle
 import client_pickle  # safe decode of client PYTHON args (server/client_pickle.py)
+import server_registry  # heartbeat + server-select list from RoS_Server (server/server_registry.py)
 import perf_monitor  # in-memory per-request latency/bytes (server/perf_monitor.py)
 import supply_cache  # pre-pickled Supply catalogue (server/supply_cache.py)
 import local_store  # cached, atomic saved_accounts.json store (server/local_store.py)
+import social  # friends (server/social.py)
+import teams  # hall squads (server/teams.py)
 import pay_goods  # private IAP bid -> diamond amounts (server/pay_goods.py)
 import training_event  # Special Distinction / Brave Book + Spec Train (server/training_event.py)
 
@@ -85,6 +88,12 @@ def _new_session(bf, u32):
     _SESSIONS.append(sess)
     del _SESSIONS[:-16]
     return sess
+
+
+GATE_CAPTURE = os.environ.get("GATE_CAPTURE", "off") == "on"   # raw packet capture files
+LOG_RAW = os.environ.get("LOG_RAW", "off") == "on"              # raw hex line per received packet
+STALE_STRIKES = int(os.environ.get("STALE_STRIKES", "3"))      # undecryptable packets before a channel is dead
+PEER_TIMEOUT = float(os.environ.get("PEER_TIMEOUT", "60"))     # silent seconds before a client is gone (0 = never)
 
 
 def _bf_plain_ok(pt):
@@ -327,6 +336,16 @@ class RoSHTTPHandler(BaseHTTPRequestHandler):
             "/server_list_ad.txt": (os.environ.get("SERVER_LIST_FILE", "server_list_ad.local.txt"), "text/plain"),
             "/notice_pc_hw.txt": ("notice_pc_hw.txt", "text/plain"),
         }
+        if self.path.split("?")[0] == "/server_list_ad.txt":
+            body = server_registry.server_list_text()   # RoS_Server's Game servers list; None = static file
+            if body is not None:
+                print(f"  -> Serving server list from RoS_Server ({len(body)} bytes)")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
         route = static_map.get(self.path.split("?")[0])
         if route:
             fpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "real", route[0])
@@ -1454,18 +1473,69 @@ class GateUDP(asyncio.DatagramProtocol):
         self._training = {}         # addr -> training_event.TrainingState
     def connection_made(self, transport):
         self.transport = transport
+
+    def _drop_stale_channel(self, addr, data):
+        """No known session key decrypts this BaseApp packet: the client still talks on a channel
+        this gateway no longer has (gateway restarted, or a second login replaced the key). Parsing
+        it gave garbage and the keepalive ACKs kept the client from ever timing out, so it hung on
+        the menu/lobby. Drop it, stop this address's keepalive and battle state, and let the client
+        time the dead channel out and log in again."""
+        stale = self.__dict__.setdefault("_stale_addrs", {})
+        now = time.time()
+        for old in [a for a, (_n, at) in stale.items() if now - at > 600]:
+            del stale[old]                                        # pruned: idle addresses
+        count = stale.get(addr, (0, now))[0] + 1
+        stale[addr] = (count, now)
+        if count == STALE_STRIKES:
+            print(f"      [SESSION] {addr}: {count} packets match no session key -> stale channel; "
+                  f"dropped, keepalive stopped (client must log in again)")
+            self._ka_gens[addr] = self._ka_gens.get(addr, 0) + 1     # stale keepalive timers stop
+            self.__dict__.get("_keepalive_started", set()).discard(addr)
+            self._unacked_packets.pop(addr, None)
+            if self._in_battle.get(addr):
+                self._abandon_match(addr, "stale channel")
+        elif count % 50 == 0:
+            print(f"      [SESSION] {addr}: {count} stale-channel packets dropped")
+
+    def _drop_dead_peer(self, addr, silent):
+        """The client sent nothing for PEER_TIMEOUT seconds (emulator crash, app killed, network
+        gone). Without this the keepalive resent every unacked packet every 0.5 s forever (2026-11-28:
+        40 764 resends over an hour to a crashed LDPlayer). Stop the keepalive and resends, and end
+        its match once; a later login starts a fresh channel."""
+        print(f"      [SESSION] {addr}: no packet for {silent:.0f}s -> client gone; keepalive stopped, "
+              f"{len(self._unacked_packets.get(addr, {}))} unacked dropped")
+        self._ka_gens[addr] = self._ka_gens.get(addr, 0) + 1
+        self.__dict__.get("_keepalive_started", set()).discard(addr)
+        self._unacked_packets.pop(addr, None)
+        self._last_recv.pop(addr, None)
+        if self._in_battle.get(addr):
+            self._abandon_match(addr, "client gone")
+
+    def _abandon_match(self, addr, reason):
+        """The client left the match without the result screen (re-login, dead channel): record the
+        result once as a quit, end the match session and leave the battle state."""
+        session = self._match_session(addr)
+        results = getattr(session, "results_module", None) if session is not None else None
+        if results is not None:
+            results.record_quit()
+        print(f"      [BATTLE] match abandoned ({reason}) for {addr}")
+        self.__dict__.get("_matches", {}).pop(addr, None)
+        self._end_match_session(addr)
+        self._in_battle[addr] = False
     def datagram_received(self, data, addr):
         import time as _t
         is_login = data[:4] == b"\x01\x00\x00\x84"
 
         if is_login:
             print(f"[UDP GATE:{self.port}] LOGIN from {addr} {len(data)}B seq={data[5:7].hex()}")
-        else:
+        elif LOG_RAW:
             print(f"[UDP GATE:{self.port}] NON-LOGIN from {addr} {len(data)}B: {data.hex()}")
 
-        # Always capture to gate_capture.bin
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gate_capture.bin"), "ab") as f:
-            f.write(data)
+        # Raw capture for protocol work only (GATE_CAPTURE=on): two file appends per packet on the
+        # event loop grew these files past 14 MB and slowed every packet.
+        if GATE_CAPTURE:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gate_capture.bin"), "ab") as f:
+                f.write(data)
 
         # --- Login reply handler ---
         reply_variant_env = os.environ.get("REPLY_VARIANT", "24")
@@ -1507,13 +1577,15 @@ class GateUDP(asyncio.DatagramProtocol):
         # --- BaseApp Mercury channel handler ---
         if self.port == 25000 and not is_login:
             ts = _t.strftime('%H:%M:%S')
-            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "baseapp_capture.bin"), "ab") as f:
+            if GATE_CAPTURE:
+              with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "baseapp_capture.bin"), "ab") as f:
                 f.write(len(data).to_bytes(2, 'little') + data)
 
             try:
                 import loginapp
                 self._select_session(addr, data)
                 account_link.touch()          # presence lease for this player (no I/O on this path)
+                server_registry.note(addr, bool(self._in_battle.get(addr)))   # player counts for the heartbeat
                 bf_key = CURRENT_BF_KEY
                 if not bf_key:
                     try:
@@ -1551,6 +1623,9 @@ class GateUDP(asyncio.DatagramProtocol):
                         session_key = data[11:15] if len(data) >= 15 else struct.pack("<I", 0x11223344)
                     print(f"  [{ts}] [BASEAPP LOGIN REQ] from {addr} req5={req_id_5.hex()} req7={req_id_7.hex()} sess={session_key.hex()} bf={bf_key.hex() if bf_key else None}")
                     # New BaseApp session: reset per-channel state
+                    self.__dict__.get("_stale_addrs", {}).pop(addr, None)
+                    if self._in_battle.get(addr):          # reconnect mid-match: end the old match once
+                        self._abandon_match(addr, "re-login")
                     self._player_created.pop(addr, None)
                     self._last_client_seq.pop(addr, None)
                     self.__dict__.get("_seen_client_seq", {}).pop(addr, None)
@@ -1592,6 +1667,9 @@ class GateUDP(asyncio.DatagramProtocol):
                                 self._bind_session(addr, other)
                                 bf_key, pt = other["bf"], alt
                                 break
+                        if not _bf_plain_ok(pt):
+                            self._drop_stale_channel(addr, data)
+                            return
                     elif self._sess.get(addr) is not None:
                         self._sess[addr]["confirmed"] = True
                     wastage = pt[-1]
@@ -1696,7 +1774,10 @@ class GateUDP(asyncio.DatagramProtocol):
                     for m, p in msgs:
                         if m == 3 and session is not None:
                             try_sync_xyz(session, p)
-                        if m == 3 and hasattr(battle_flow.Match, "on_position"):
+                        # With the module engine (jump.py) the legacy height landing would land the
+                        # player a second time; it only runs without a match session's jump module.
+                        if (m == 3 and hasattr(battle_flow.Match, "on_position")
+                                and getattr(session, "jump_module", None) is None):
                             handled = session.dispatch_inbound(m, p) if session is not None else None
                             if handled is not None:
                                 if handled:
@@ -1711,6 +1792,10 @@ class GateUDP(asyncio.DatagramProtocol):
                                 print(f"      [BATTLE] position failed: {e!r}")
                             if reply:
                                 self._send_bundle(addr, reply, self._last_client_seq.get(addr), bytes(bf_key))
+                            # Legacy height-based landing also moves the match flow to "ground" (the flow
+                            # only moves forward, so the jump module's timed landing cannot repeat it).
+                            if session is not None and getattr(self._battle_match(addr), "landed", False):
+                                session.flow.enter("ground", "landed (position)")
                         # Match timeline (plane boarding, fall phases) driven by every client message,
                         # including position reports (msg 2); battle_flow.Match.on_message.
                         if hasattr(battle_flow.Match, "on_message"):
@@ -1727,6 +1812,9 @@ class GateUDP(asyncio.DatagramProtocol):
                                 if handled:
                                     session.enqueue(handled)
                                 continue
+                            # No module claimed it: battle_flow.Match still owns changePose, fall,
+                            # changeFallPhase/changeGlidePhase, doPutGun and the battle_world vehicle and
+                            # crate requests (QA 2026-11-27).
                             try:
                                 reply = battle_flow.Match.handle(self._battle_match(addr), m, p, log=print)
                             except Exception as e:
@@ -1748,6 +1836,10 @@ class GateUDP(asyncio.DatagramProtocol):
                     if match is not None and getattr(match, "leave", False):
                         # Quit Game: back to the lobby (Athlete), like the tutorial SKIP path
                         print("      [BATTLE] player left the match -> lobby")
+                        quit_session = self._match_session(addr)
+                        results = getattr(quit_session, "results_module", None) if quit_session else None
+                        if results is not None:
+                            results.record_quit()        # one result writer, also for Quit Game
                         import match_room; match_room.leave(self, addr)   # lane 6
                         self._matches.pop(addr, None)
                         self._end_match_session(addr)
@@ -1760,6 +1852,7 @@ class GateUDP(asyncio.DatagramProtocol):
                 # "Starting in N s" countdown, the player count and the safe-zone circle. Sent once, after
                 # the map has had time to load (BATTLE_SPACE_DELAY seconds). BATTLE_SPACE=off disables it.
                 if (self._in_battle.get(addr) and os.environ.get("BATTLE_SPACE", "on") == "on"
+                        and getattr(self._match_session(addr), "space_module", None) is None
                         and not self.__dict__.setdefault("_space_sent", {}).get(addr)
                         and time.time() - self.__dict__.setdefault("_battle_t0", {}).get(addr, float("inf"))
                         >= float(os.environ.get("BATTLE_SPACE_DELAY", "20"))):
@@ -1950,6 +2043,10 @@ class GateUDP(asyncio.DatagramProtocol):
         if gen != self._ka_gens.get(addr, 0):
             return
         now = _t.time()
+        last = self._last_recv.get(addr)
+        if PEER_TIMEOUT > 0 and last is not None and now - last > PEER_TIMEOUT:
+            self._drop_dead_peer(addr, now - last)
+            return
         _flag1 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "harness", "push_now.flag")
         _flag2 = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "harness", "push_now.flag")
         _flag = _flag1 if os.path.exists(_flag1) else (_flag2 if os.path.exists(_flag2) else None)
@@ -2096,7 +2193,7 @@ class GateUDP(asyncio.DatagramProtocol):
             self._send_bundle(addr, calls, cur_seq, bytes(bf_key))
             print(f"      [BASEAPP] Sent Athlete.onLogin + onRoleCreateSuc + switches + lobby data")
             
-            # Send enterHall cleanly in its own bundle to avoid fragmentation corruption
+            # Send enterHall cleanly in its own bundle to avoid fragmentation corruption.
             hall_call = athlete_method("enterHall", _first_login_today())
             if os.environ.get("HALL_GATE", "on") == "off":
                 asyncio.get_event_loop().call_later(
@@ -2450,6 +2547,15 @@ class GateUDP(asyncio.DatagramProtocol):
                     "onBuyLimitPackageFailed",
                     _bw_blob(b"I_NOT_AVAILABLE") + struct.pack("<iiii", currency, pkg, 0, 0))
 
+            # Squads (server/teams.py); None leaves the request to the solo hall code below.
+            if name in teams.REQUESTS and account_link.current_gid():
+                reply = teams.handle(self, addr, name, rd, int(account_link.current_gid()), get_account_name(),
+                                     athlete_method,
+                                     lambda delay, fn, *a: asyncio.get_event_loop().call_later(delay, fn, *a))
+                if reply is not None:
+                    return reply
+                rd = athlete_requests.Reader(args)
+
             hall = self._hall_match.handle(
                 name, rd, addr, athlete_method=athlete_method, py=py, hall_team_member=self._hall_team_member)
             if hall is not None:
@@ -2722,11 +2828,20 @@ class GateUDP(asyncio.DatagramProtocol):
             if name in RANK_REQUESTS:
                 return self._rank_reply(addr, name, rd)
 
-            # Friend lists (iFriend.getFriendList(UINT8 friendType) -> onGetFriendList(UINT8,
-            # ARRAY<FRIEND_ABSTRACT>, PY_DICT)). No other players on this server yet: empty lists.
-            if name == "getFriendList":
-                friend_type = rd.i8() & 0xFF
-                return athlete_method("onGetFriendList", bytes([friend_type]) + struct.pack("<I", 0) + py({}))
+            # Friends (server/social.py). Without a linked account there is no gid: empty lists.
+            if name in social.REQUESTS:
+                gid = account_link.current_gid()
+                if gid:
+                    linked = account_link.current() or {}
+                    me = {"gid": int(gid), "nickname": get_account_name(),
+                          "characterType": int(get_account_char()),
+                          "nationalFlag": linked.get("national_flag") or "",
+                          "portrait": linked.get("portrait") or ""}
+                    return social.handle(self, addr, name, rd, me, athlete_method)
+                if name == "getFriendList":
+                    friend_type = rd.i8() & 0xFF
+                    return athlete_method("onGetFriendList",
+                                          bytes([friend_type]) + struct.pack("<I", 0) + py({}))
 
             # Avatar upload: token for the FilePicker upload, then the chosen file id.
             if name == "requestFilePickerToken":
@@ -3516,7 +3631,7 @@ class GateUDP(asyncio.DatagramProtocol):
         except Exception as e:
             print(f"      [ROOM] join failed: {e!r}")
 
-    def _hall_team_member(self, addr):
+    def _hall_team_member(self, addr, in_world=True):
         """HALL_TEAM_MEMBER_CLIENT for our own player: .def defaults plus identity and outfit."""
         D = bwdefs.shared()
         outfit = self._session_outfit(addr)
@@ -3526,12 +3641,24 @@ class GateUDP(asyncio.DatagramProtocol):
               "nickname": bwdefs.blob(get_account_name().encode()),
               "level": struct.pack("<i", 1),
               "characterType": struct.pack("<i", get_account_char()),
-              "inWorld": b"\x01",
+              # UIMain shows the "GAMING" tag on a squad member whose inWorld > 0
+              "inWorld": b"\x01" if in_world else b"\x00",
               # 0 is not a theme prop (iHallTeam.onEnterHallTeam -> getHallThemeScore(0) -> None.PROP_TYPE)
-              "hallThemeID": struct.pack("<i", outfit.theme or hall_theme_id(0)),
+              "hallThemeID": struct.pack("<i", self._hall_theme(addr)[0]),
               "dtsBodyAppearanceList": arr(outfit.body),
-              "dtsWearableAppearanceList": arr(outfit.wear)}
+              "dtsWearableAppearanceList": arr(outfit.wear),
+              # [weapon skin, pose]: UIMain appends the gender and character_scene.initDressInfo reads all
+              # three. {} raised TypeError and [] IndexError, which stopped the client before it set up
+              # the teammate's kick/promote menu and flag.
+              "outGameWeapon": athlete_requests.py(list(next(iter(outfit.out_weapon.values()), (0, 0)))[:2]),
+              "hallVehicleAppearanceList": arr(outfit.hall_vehicle),
+              "nationalFlag": bwdefs.blob(str((account_link.current() or {}).get("national_flag") or "").encode())}
         return b"".join(ov.get(n) or bwdefs.encode_default(t, fd) for n, t, fd in D.resolve("HALL_TEAM_MEMBER_CLIENT")[1])
+
+    def _hall_theme(self, addr):
+        """(lobby theme, display vehicles) of the player at `addr` (their account state has to be loaded)."""
+        outfit = self._session_outfit(addr)
+        return outfit.theme or hall_theme_id(0), list(outfit.hall_vehicle)
 
     def _recent_list(self, addr):
         if addr not in self._recent_got:
@@ -3596,8 +3723,12 @@ class GateUDP(asyncio.DatagramProtocol):
         # Returning-player sign-in (UIDtsSign via huiliu) and friend recall (Recruit Rewards) pop
         # up at login once the date is in 2022; their data is not served, so UIDtsSign stays an
         # empty dim mask that blocks the lobby. Off as well (LOBBY_SWITCHES_OFF, comma list).
+        # EnableEntertainScore: the result screen's Exit / Next then opens the entertainment-score
+        # panel, which reads newEntertainScore etc. from the result row (KeyError on device); the
+        # gateway serves no entertainment score, so Exit / Next take the normal transit panel.
         off = os.environ.get("LOBBY_SWITCHES_OFF", "SysEnableMonthSupply,SysEnableHuiliuRecallSystem,"
-                                                   "EnableRecallPlayer,EnableNewRecallPlayer")
+                                                   "EnableRecallPlayer,EnableNewRecallPlayer,"
+                                                   "EnableEntertainScore")
         for sw in filter(None, (x.strip() for x in off.split(","))):
             calls += athlete_method("onSetSwitches", _bw_blob(sw.encode()) + b"\x00", quiet=True)
         # Weekly supply push (UIMgr.gotoThisWeekSupplyPackage) opens Supply at every login
@@ -3959,4 +4090,6 @@ if __name__ == "__main__":
     threading.Thread(target=start_http_server, daemon=True).start()
     threading.Thread(target=start_https_server, daemon=True).start()
     threading.Thread(target=start_stub_8080, daemon=True).start()
+    if account_link.enabled() and os.environ.get("SERVER_HEARTBEAT", "on") != "off":
+        server_registry.start()       # this gateway on RoS_Server's Game servers page
     asyncio.run(start_tcp_gate())
