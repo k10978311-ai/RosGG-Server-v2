@@ -2,6 +2,8 @@
 
 Goal: run `start.cmd` on your PC and let other people's phones/emulators connect with the patched APK.
 
+For a **Linux VPS** with FastAPI + admin/website + gateway together, use [`deploy/DEPLOY.md`](../../deploy/DEPLOY.md) (`deploy/deploy.sh`, Caddy on 9080/9443, systemd units for the gateway).
+
 ## 1. What players need
 - The patched APK (`client/apk/RosGG.apk` (same file as ros_phone_trustall_debugSigned.apk, renamed for sharing; not in Git); it trusts the server certificate itself, so no CA install).
 - Original OBB data files for 1.610637.617289.
@@ -33,7 +35,7 @@ Opening firewall/router ports is your action (not done by the scripts). Cloudfla
 
 ## 6. Public build (vokdev.com) - done 2026-11-18
 - `client/apk/RosGG.apk` is built for the domain **vokdev.com**: the APK's NetEase hosts became `<label>e.vokdev.com` / `<label>n.vokdev.com` (same-length rewrite, `client/apk_build/rewrite_hosts.py`). The server maps them back (`canonical_host`).
-- Cloudflare DNS (vokdev.com): `play` A -> your public IP, DNS only; `*` A -> same IP, DNS only; `rosggv2` = Cloudflare Tunnel route to `http://localhost:80` (web only; the tunnel does NOT carry UDP).
+- Cloudflare DNS (vokdev.com), **DNS only**: `ros-play` A → public IP (server list); `*` A → same IP (APK SDK hosts `*e`/`*n.vokdev.com`). Optional: `ros-gate`. Do not orange-proxy. Tunnel (`rosggv2` etc.) is web-only — it does NOT carry UDP.
 - Router: forward UDP+TCP 25000 to this PC.
-- Public server list: start the server with `SERVER_LIST_FILE=server_list_ad.public.txt` (`play.vokdev.com:25000`). LAN testing keeps the default `server_list_ad.local.txt` and `dns_server.py` answers `*.vokdev.com` with the PC IP.
+- Public server list: `SERVER_LIST_FILE=server_list_ad.public.txt` → `ros-play.vokdev.com:25000`. LAN testing keeps `server_list_ad.local.txt` and `dns_server.py` answers `*.vokdev.com` with the PC IP.
 - Verified on the Note10+ over Gnirehtet with the new APK: DNS/HTTP for vokdev hosts, login, enterHall. Not yet verified from the internet (needs the DNS records + port forward).
