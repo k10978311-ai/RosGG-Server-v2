@@ -1,0 +1,29 @@
+{
+  "_comment": "Development-default Activity Points table. Shapes match lobby_events.activity_table(); kinds are gateway-authored labels until a full client extract exists. Not official NetEase mission data.",
+  "activities": {
+    "0": { "kind": "signin", "count": 1, "points": 10, "name": "Daily sign-in" },
+    "1": { "kind": "supply_draw", "count": 1, "points": 15, "name": "Open a Supply box" },
+    "2": { "kind": "supply_draw", "count": 3, "points": 30, "name": "Open Supply 3 times" },
+    "3": { "kind": "match_play", "count": 1, "points": 20, "name": "Play a match" },
+    "4": { "kind": "match_play", "count": 3, "points": 40, "name": "Play 3 matches" },
+    "5": { "kind": "shop_buy", "count": 1, "points": 15, "name": "Buy a mall item" },
+    "6": { "kind": "workshop", "count": 1, "points": 15, "name": "Workshop upgrade" },
+    "7": { "kind": "login", "count": 1, "points": 5, "name": "Enter lobby" },
+    "8": { "kind": "equip", "count": 1, "points": 10, "name": "Equip a skin" },
+    "9": { "kind": "topup", "count": 1, "points": 25, "name": "Sandbox top-up" },
+    "10": { "kind": "supply_draw", "count": 10, "points": 50, "name": "Open Supply 10 times" },
+    "11": { "kind": "match_play", "count": 5, "points": 60, "name": "Play 5 matches" },
+    "12": { "kind": "signin", "count": 1, "points": 10, "name": "Claim daily reward" },
+    "13": { "kind": "login", "count": 1, "points": 5, "name": "Daily lobby visit" }
+  },
+  "daily_tiers": [
+    { "points": 30, "props": [[200027, 1]] },
+    { "points": 60, "props": [[203011, 1]] },
+    { "points": 90, "props": [[200012, 1]] },
+    { "points": 120, "props": [[203012, 1]] }
+  ],
+  "weekly_tiers": [
+    { "points": 300, "props": [[291210, 1]] },
+    { "points": 600, "props": [[200027, 1]] }
+  ]
+}

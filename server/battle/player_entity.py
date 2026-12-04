@@ -11,7 +11,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
-import account_link
+import infrastructure.api.account_link as account_link
 
 # Lifecycle (gateway convention; not original enum ids).
 LIFECYCLE_MATCH_LOADING = "MATCH_LOADING"
@@ -74,6 +74,7 @@ class PlayerRuntimeState:
     survival_seconds: float = 0.0
     alive: bool = True
     connected: bool = True
+    downed: bool = False
 
     def reset_battle_loadout(self) -> None:
         """Clear match loot and weapons; keep ``appearance`` and identity."""
@@ -86,6 +87,7 @@ class PlayerRuntimeState:
         self.action_state = ACTION_NONE
         self.health = self.max_health
         self.alive = True
+        self.downed = False
         self.kills = 0
         self.damage_dealt = 0.0
         self.survival_seconds = 0.0
@@ -97,10 +99,13 @@ class PlayerRuntimeState:
             return False
         if self.action_state == ACTION_HEAL:
             return False
+        if self.downed:
+            return False
         return True
 
     def set_eliminated(self) -> None:
         self.alive = False
+        self.downed = False
         self.health = 0.0
         self.lifecycle = LIFECYCLE_ELIMINATED
         self.action_state = ACTION_NONE

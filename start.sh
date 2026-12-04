@@ -16,7 +16,7 @@ if [[ -f "${ROOT}/.env" ]]; then
   set +a
 fi
 
-mkdir -p "${ROOT}/logs"
+mkdir -p "${ROOT}/runtime/logs"
 PY="${ROOT}/../.venv/bin/python"
 if [[ ! -x "${PY}" ]]; then
   PY="${ROOT}/.venv/bin/python"
@@ -25,11 +25,11 @@ if [[ ! -x "${PY}" ]]; then
   PY="$(command -v python3)"
 fi
 
-cd "${ROOT}/server"
-nohup "${PY}" -u dns_server.py >>"${ROOT}/logs/dns.log" 2>>"${ROOT}/logs/dns_err.log" &
-echo $! >"${ROOT}/logs/dns.pid"
-nohup "${PY}" -u ros_server.py >>"${ROOT}/logs/server.log" 2>>"${ROOT}/logs/server_err.log" &
-echo $! >"${ROOT}/logs/server.pid"
+export PYTHONPATH="${ROOT}/server${PYTHONPATH:+:${PYTHONPATH}}"
+nohup "${PY}" -u -m network.dns.server >>"${ROOT}/runtime/logs/dns.log" 2>>"${ROOT}/runtime/logs/dns_err.log" &
+echo $! >"${ROOT}/runtime/logs/dns.pid"
+nohup "${PY}" -u "${ROOT}/main.py" >>"${ROOT}/runtime/logs/server.log" 2>>"${ROOT}/runtime/logs/server_err.log" &
+echo $! >"${ROOT}/runtime/logs/server.pid"
 
-echo "Gateway starting on ${ROS_PC_IP} (UDP/TCP 25000, DNS 53, HTTP 80, HTTPS 443, SDK 8080)."
-echo "Logs: ${ROOT}/logs/  API link: ${ROS_API_URL} (key set: $([ -n "${GATEWAY_API_KEY}" ] && echo yes || echo no))"
+echo "Gateway starting on ${ROS_PC_IP} (UDP/TCP 25000 and 20001, DNS 53, HTTP 80, HTTPS 443, SDK 8080)."
+echo "Logs: ${ROOT}/runtime/logs/  API link: ${ROS_API_URL} (key set: $([ -n "${GATEWAY_API_KEY}" ] && echo yes || echo no))"

@@ -1,102 +1,226 @@
-# BigWorld gateway (RoS open play server v2)
+# BigWorld gateway (RoS private play server)
 
-Preservation/research server for Rules of Survival 1.610637.617289 (BigWorld Mercury, UDP/TCP :25000).
-Imported from RosGG-Server-v2 and kept in sync with it; the last synced RosGG commit is in `UPSTREAM_SYNC.json` (see "Sync with RosGG-Server-v2" below). This folder is the gateway for the original client: `server/ros_server.py` handles login, lobby, HTTP/HTTPS/DNS targets and the UDP/TCP gates. It runs on its own, separate from the FastAPI app in `app/`, and uses the repository `.venv`.
+Preservation / research gateway for **Rules of Survival 1.610637.617289** (BigWorld Mercury).
+
+This folder is the **original-client game server**: login, lobby (Athlete), match, HTTP/HTTPS/DNS targets, and UDP/TCP gates. It runs separately from the FastAPI app in `RoS_Server/app/` and uses the repository `.venv`.
+
+| Piece | Role |
+|-------|------|
+| `start.cmd` / `stop.cmd` | Launch / stop DNS + game server (reads `config.cmd`) |
+| `config.cmd` | LAN IP, lobby route, supply/hall/battle flags |
+| `main.py` / `python -m server` | Process entry. Both call `core.bootstrap.main` |
+| `server/network/udp/gateway.py` | UDP controller: datagrams, keepalive, packet send |
+| `server/protocol/athlete/handlers/` | Athlete request families |
+| `server/modules/` | Lobby meta-game packages (economy, supply, shop, …) |
+| `server/battle/` | In-match modules (space, plane, loot, bots, …) |
+| `RoS_Server/app` | Durable accounts, yuanbao ledger, admin API (via `account_link`) |
+
+---
+
+## Folder structure
+
+`main.py` and `python -m server` both call `core.bootstrap.main`. Import root is `server/` (`import lobby.runtime`, not `import server.lobby`). The V4 map is [`../docs/ARCHITECTURE_V4.md`](../docs/ARCHITECTURE_V4.md) and [`../docs/FILE_MIGRATION_MAP.md`](../docs/FILE_MIGRATION_MAP.md).
 
 ```
 bigworld_gateway/
-  start.cmd / stop.cmd     launcher (DNS + game server), reads config.cmd
-  config.cmd               PC IP, test account, lobby route settings
-  requirements.txt
-  server/                  everything the server needs (paths are relative to these files)
-    ros_server.py          main server: HTTP/HTTPS targets, UDP/TCP gates, Athlete lobby entity
-    bwdefs.py              BigWorld .def parser (plain import, no sys.path hacks)
-    loginapp.py            Mercury login reply
-    dns_server.py
-    certs/  real/  server_keys/  saved_accounts.json
-    extract/               data only: entity defs, hall_props.json, supplement_info.json
-  client/
-    apk/                   put the XAPK here (see README)
-    scripts/               adb install/setup/DNS scripts (point at ../../server/...)
-    frida/                 read-only inspection payloads
-  tools/                   probes, test cycles (bash, need adb + frida)
-  docs/                    findings (LOBBY_FINDINGS.md), gameplay reference, decompile notes
-  logs/                    server/dns logs
+├── main.py                   # process entry
+├── config.cmd / config.sh    # ROS_PC_IP, UNLOCK_ALL, SOLO_*, …
+├── start.cmd / stop.cmd      # DNS process + main.py
+├── configs/                  # operator YAML
+├── resources/                # extract/, real/, portraits/
+├── runtime/data/             # saved_accounts.json, social.json, lobby_mail.json
+├── runtime/logs/             # server.log, dns.log
+├── runtime/captures/
+├── secrets/                  # certs/, server_keys/, latest_bf_key.bin
+├── server/
+│   ├── core/                 # bootstrap, paths, settings
+│   ├── services/             # HTTP, HTTPS, stub, registry, shared TCP/UDP task
+│   ├── network/              # udp/gateway.py, dns, http, tcp
+│   ├── protocol/athlete/     # codecs, requests, handlers (canonical Athlete package)
+│   ├── modules/              # lobby economy, supply, shop, inventory, …
+│   ├── modules/protocol/     # re-exports of protocol.athlete.handlers
+│   ├── battle/               # wire match packages (see below)
+│   ├── battle/modules/       # empty; MatchSession loads battle.features
+│   ├── solo_engine/          # generated offline simulator (not the Android wire)
+│   ├── ros_server/           # compatibility facade for tests (no ros_server.py)
+│   ├── analytics/            # in-memory events
+│   └── infrastructure/       # accounts, API link, perf_monitor
+├── tools/fps/                # gfxinfo frame-time parser
+├── tools/perf/               # server-side timing script
+└── client/                   # APK, scripts, patches, frida
 ```
 
+---
+
+## `server/modules/` — lobby meta-game
+
+Lobby business logic. The UDP controller is `network/udp/gateway.py`. Athlete methods are `protocol/athlete/handlers/requests.py`. `import ros_server` is a compatibility facade, not the process entry.
+
+```
+server/modules/
+├── economy/          # wallet, currencies (YB/GP), settle, ledger reasons
+│   ├── wallet_service.py
+│   ├── currency.py
+│   ├── ledger.py
+│   └── transaction.py
+├── supply/           # Supply boxes, draw RNG, free-draw state
+│   ├── supply_service.py
+│   ├── supply_catalog.py
+│   ├── reward_pool.py
+│   ├── lucky_draw.py
+│   ├── draw_history.py
+│   └── supply_handler.py
+├── season/           # Brave Book / Spec Train
+│   ├── season_service.py
+│   ├── season_config.py
+│   ├── season_pass.py
+│   ├── progression.py
+│   └── season_rewards.py
+├── events/           # daily sign-in, activity missions, VIP
+│   ├── event_manager.py
+│   ├── daily_login.py
+│   ├── missions.py
+│   ├── reward_claim.py
+│   └── …
+├── shop/             # mall catalogue + buy planning
+│   ├── shop_catalog.py
+│   ├── purchase_service.py
+│   ├── purchase_limits.py
+│   └── discounts.py
+├── payments/         # private Top-up (no real store SDK)
+│   ├── payment_service.py
+│   ├── payment_repository.py
+│   ├── sandbox_provider.py
+│   └── receipt_verifier.py
+├── inventory/        # depot / appearance grant + login package cap
+│   ├── depot_service.py
+│   ├── item_catalog.py
+│   ├── item_grant.py
+│   └── duplicate_rewards.py
+```
+
+Athlete method sets live in `server/protocol/athlete/handlers/` (`season.py`, `supply.py`, `events.py`, `payment.py`, `purchase.py`). `server/modules/protocol/` re-exports those same objects.
+
+**Hard rule:** do not dump thousands of skins into `dtsAppearancePackage` or `UNLOCK_ALL=calls` for normal play — Depot freezes. Cap via `APPEARANCE_LOGIN_SEED` (default 128). Grant small sets through the API when testing skins.
+
+---
+
+## `server/battle/` — in-match
+
+`MatchSession` loads `battle.features` and calls `register(session)` on each package. A test can still pass a temporary directory of `*.py` files. The old `battle/modules/*.py` loaders are gone.
+
+| Package | Canonical source |
+|---------|------------------|
+| `aircraft/` | plane route and parachute |
+| `world/` | preparation island (`space.py`), doors, `service.py` |
+| `player/` | `runtime.py` |
+| `physics/` | fall damage, latency |
+| `combat/` | fire, heal |
+| `weapons/` | reload |
+| `inventory/` | items, equip, discard |
+| `loot/` | ground props |
+| `vehicles/` | world vehicles |
+| `bots/` | robot spawn, solo fill |
+| `zone/` | safe zone |
+| `results/` | `end_match.py` and `store.py` |
+| `events/` | map marker |
+| `wire/` | ClientInterface encoding |
+| `simulation/` | maps `solo_engine` phases onto `battle.flow` stages |
+
+`solo_engine/` stays the generated copy of `app/game/solo`. The Android client match does not import it.
+
+Match flags in `config.cmd`: `BATTLE_SPACE`, `SOLO_*`, `SPACE_ALIVE_NUM`, `WORLD_VEHICLES`, `OUTFIT_IN_MATCH`, `MOBILE_PERF`, …
+
+---
+
+## `resources/extract/` — static tables
+
+Client-derived JSON used at runtime (not edited by the match loop). `core.paths.EXTRACT_DIR` points here:
+
+| File | Used for |
+|------|----------|
+| `hall_props.json` | Appearance / depot ids |
+| `mall_goods.json` | Store catalogue |
+| `supplement_*.json` | Supply boxes / prizes |
+| `pay_goods.json` | Top-up pack amounts |
+| `vip_levels.json` | VIP Privilege |
+| `daily_activity.json` | Activity Points (optional) |
+| `appearance_cultivate.json` | Workshop upgrades |
+| entity / battle prop defs | createEntity streams |
+
+---
+
 ## Run
-1. Edit `config.cmd` (`ROS_PC_IP` must be this PC's LAN IP; same value in the device's DNS).
-2. `pip install -r requirements.txt` (or reuse the parent `.venv`).
-3. `start.cmd`, then `client\scripts\sync_server_list.ps1` and `client\scripts\verify_play_path.ps1`.
-4. Install the game: `client\scripts\install_ros.ps1`. Launch it and press PLAY.
 
-## Accounts and admin console (`.env`)
-From the repo root, run `python scripts/sync_gateway_env.py` after you change `GATEWAY_API_KEY` in `RoS_Server/.env` (writes `bigworld_gateway/.env`). Or copy `bigworld_gateway/.env.example` by hand.
-`server/account_link.py` reads the environment first, then this folder `.env`, then `RoS_Server/.env`.
+1. Set `ROS_PC_IP` in `config.cmd` to this PC’s LAN IP (device DNS must match).
+2. Use parent `.venv`: `pip install -r requirements.txt` if needed.
+3. Optional link to RoS_Server: set `GATEWAY_API_KEY` (see Accounts below), start FastAPI on `:8000`.
+4. `start.cmd` → then `client\scripts\sync_server_list.ps1` / `verify_play_path.ps1`.
+5. Install / launch the game (`client\scripts\install_ros.ps1` or phone setup docs).
 
-| Setting | Used by | Meaning |
-|---|---|---|
-| `ROS_API_URL` | gateway | RoS_Server API, default `http://127.0.0.1:8000` |
-| `GATEWAY_API_KEY` | gateway + RoS_Server | shared key, must match `RoS_Server/.env`; empty = no link |
-| `ROS_API_TIMEOUT` | gateway | seconds before falling back to local accounts (default 2) |
-| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | RoS_Server | admin console login; RoS_Server creates this operator on startup |
+Logs: `runtime/logs/server.log`, `runtime/logs/dns.log`.
 
-- **Linked** (`GATEWAY_API_KEY` set and RoS_Server running): each device logs in as `gw_<uid>`.
-  The admin console lists, renames and bans these accounts. A banned or suspended account gets no login reply.
-- **Not linked**: accounts are kept in `server/saved_accounts.json`. `TEST_ACCOUNT_NAME` in `config.cmd`
-  sets the lobby name of the test account.
-- The admin password belongs only in `.env` files. Ask the server owner for it. Don't put it in the README, the code or chat.
+---
 
-## Status (2026-11-18)
-Login -> lobby works (base-only Athlete). Lobby UI loads; remaining work and the debugging
-pattern are in `docs/LOBBY_FINDINGS.md`. Character type is set in `server/saved_accounts.json`
-(`20001` = normal male hero, `20002` = normal female hero). Any other type (10001, 10002, the
-30001 robot placeholder, unknown values) is mapped to the hero of the saved gender by
-`server/hero_rules.py`.
+## Accounts and admin (`.env`)
 
-## Gameplay documentation (build 617289)
+From `RoS_Server` root: `python scripts/sync_gateway_env.py` after changing `GATEWAY_API_KEY`.  
+`account_link.py` reads **environment → `bigworld_gateway/.env` → `RoS_Server/.env`**.
 
-Original ROS gameplay (player-facing behaviour), a **74-function traceability matrix** (client evidence + private-server status), and implementation phases:
+| Setting | Meaning |
+|---------|---------|
+| `ROS_API_URL` | RoS_Server API (default `http://127.0.0.1:8000`) |
+| `GATEWAY_API_KEY` | Shared key; empty = local-only (`runtime/data/saved_accounts.json`) |
+| `ROS_API_TIMEOUT` | Seconds before local fallback |
+
+- **Linked:** device uid → `gw_<uid>`; diamonds / owned props / outfit live in RoS_Server.
+- **Not linked:** `runtime/data/saved_accounts.json`; `TEST_ACCOUNT_NAME` can skip the character screen.
+- **Depot:** `APPEARANCE_LOGIN_SEED` stays 128. `UNLOCK_ALL` defaults to `off` (`config.cmd` and `core.config`). `UNLOCK_ALL=calls` still floods skins and freezes Depot.
+
+Never commit real admin passwords or API keys.
+
+---
+
+## Tests
+
+From `RoS_Server` root (`.venv`):
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/compatibility/gateway -q
+```
+
+Lobby module unit checks: `tests/compatibility/gateway/lobby_modules/`.  
+Domain suites: `supply/`, `store/`, `lobby_new/`, `plane/`, `space/`, `solo_fill/`, …
+
+---
+
+## Docs index
 
 | Doc | Purpose |
 |-----|---------|
-| [docs/GAMEPLAY_REFERENCE_617289.md](docs/GAMEPLAY_REFERENCE_617289.md) | Version-verified feature reference |
-| [docs/gameplay_function_matrix.json](docs/gameplay_function_matrix.json) | Per-function `server_status` and blockers |
-| [docs/SERVER_GAMEPLAY_ROADMAP.md](docs/SERVER_GAMEPLAY_ROADMAP.md) | Lobby → match → BR priorities |
-| [docs/LOBBY_FINDINGS.md](docs/LOBBY_FINDINGS.md) | Wire-protocol and harness evidence |
+| [docs/PHONE_SETUP.md](docs/PHONE_SETUP.md) | Device / hall_gate / DNS |
+| [docs/LOBBY_FINDINGS.md](docs/LOBBY_FINDINGS.md) | Wire protocol evidence |
+| [docs/HOSTING.md](docs/HOSTING.md) | Hosting notes |
+| [docs/GAMEPLAY_REFERENCE_617289.md](docs/GAMEPLAY_REFERENCE_617289.md) | Build feature reference |
+| [docs/SERVER_GAMEPLAY_ROADMAP.md](docs/SERVER_GAMEPLAY_ROADMAP.md) | Implementation phases |
+| [docs/README.md](docs/README.md) | Full docs table |
+| [../docs/ARCHITECTURE_V4.md](../docs/ARCHITECTURE_V4.md) | V4 layout, what moved, what stayed |
+| [../docs/GAMEPLAY_VALIDATION.md](../docs/GAMEPLAY_VALIDATION.md) | Solo lifecycle checks and what was not run on a device |
+| [../docs/PERFORMANCE_REPORT.md](../docs/PERFORMANCE_REPORT.md) | Supply, seed cap, and bot tick samples |
+| [../docs/FPS_ANALYSIS.md](../docs/FPS_ANALYSIS.md) | Why client FPS is not a number in this run |
 
-Regenerate the matrix after editing `docs/gameplay_matrix_evidence.yaml`: `python scratch/build_gameplay_matrix.py` (from repo root).
+Parent repo docs for Supply: `RoS_Server/docs/SUPPLY_SYSTEM.md`.
+
+---
 
 ## Sync with RosGG-Server-v2
-Another team develops the gateway in RosGG-Server-v2. This folder is the copy that runs the
-real game, so their work is pulled in here and our fixes are pushed back. Run from the
-RoS_Server root, with `--source` (or `ROSGG_SERVER_V2`) pointing at a RosGG-Server-v2 checkout:
+
+This tree may be kept in sync with an external RosGG gateway checkout. From `RoS_Server` root:
 
 ```powershell
 python scripts/sync_rosgg_gateway.py status --source <RosGG-Server-v2>
-python scripts/sync_rosgg_gateway.py pull --source <RosGG-Server-v2> --fetch --ref origin/main
-python scripts/sync_rosgg_gateway.py push --source <RosGG-Server-v2>
+python scripts/sync_rosgg_gateway.py pull  --source <RosGG-Server-v2> --fetch --ref origin/main
+python scripts/sync_rosgg_gateway.py push  --source <RosGG-Server-v2>
 ```
 
-- Per file it compares the last synced RosGG commit (`UPSTREAM_SYNC.json`), the RosGG commit
-  being pulled and the file here. Files changed only in RosGG are taken, files changed only here
-  are kept, files changed on both sides are reported as conflicts and left alone. The recorded
-  commit moves forward only when no conflict is left.
-- `push` copies our changed gateway files into the RosGG working tree for the other team to
-  commit. It never overwrites uncommitted RosGG work.
-- Keys, `.env`, captures, logs, `saved_accounts.json` and APKs never cross.
-- Nothing is committed in either repository. Run the gateway tests
-  (`pytest tests/compatibility/gateway tests/unit -k gateway`) and commit by hand.
-
-## Next: real launcher
-A single GUI/CLI launcher can wrap `start.cmd` + `install_ros.ps1`: detect adb device,
-write the PC IP into config + server list, start the server, install/launch the APK.
-
-## Accounts in RoS_Server
-`server/account_link.py` links each login to a RoS_Server account through `/api/v1/gateway`. It reads `GATEWAY_API_KEY` (and optional `ROS_API_URL`, default `http://127.0.0.1:8000`) from the environment or from the repository `.env`. Start the FastAPI server first. Then:
-- each device gets its own uid, hashed from the `ci=` device id in its SDK requests (`CBP_GID` pins one uid, `DEVICE_UIDS=off` shares `9000000001`);
-- the first login creates account `gw_<uid>`, visible in the admin console;
-- with `TEST_ACCOUNT_NAME` set, a new account gets that nickname (or `<name>_<last 4 uid digits>` if taken) and `ATHLETE_CHAR` without the character screen;
-- a nickname changed in the admin console is used on the next login;
-- a suspended or banned account gets no login reply.
-If the key is empty or the API is down, the gateway falls back to `server/saved_accounts.json`.
+Keys, `.env`, logs, `saved_accounts.json`, and APKs never cross. Commit by hand after tests.

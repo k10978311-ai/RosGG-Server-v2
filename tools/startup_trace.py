@@ -33,7 +33,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 GW = os.path.join(ROOT, "bigworld_gateway")
 SERVER = os.path.join(GW, "server")
-EXTRACT = os.path.join(SERVER, "extract")
+EXTRACT = os.path.join(GW, "resources", "extract")
 LOGS = os.path.join(GW, "logs")
 sys.path.insert(0, SERVER)
 
@@ -50,9 +50,10 @@ for _k, _v in CONFIG_DEFAULTS.items():
 os.environ["GATEWAY_API_KEY"] = ""          # account link off for this process
 
 with contextlib.redirect_stdout(io.StringIO()):
-    import account_link
-    import athlete_requests
-    import ros_server
+    import infrastructure.api.account_link as account_link
+    import protocol.athlete.requests as athlete_requests
+    import lobby.runtime as gateway_runtime
+    import network.udp.gateway as udp_gateway
 
 # No network: every RoS_Server call reports "not reachable", as when the API is down.
 account_link._call = lambda method, path, body: None
@@ -60,8 +61,8 @@ account_link._current = None
 
 # No saved_accounts.json: a fixed existing account (normal male hero), writes dropped.
 FAKE_ACCOUNTS = {"default": {"name": os.environ["TEST_ACCOUNT_NAME"], "char_type": 20001}}
-ros_server.load_accounts = lambda: json.loads(json.dumps(FAKE_ACCOUNTS))
-ros_server.save_account = lambda key, data: None
+gateway_runtime.load_accounts = lambda: json.loads(json.dumps(FAKE_ACCOUNTS))
+gateway_runtime.save_account = lambda key, data: None
 
 FRAG = int(os.environ["FRAG_BODY"])
 
@@ -73,7 +74,7 @@ class Recorder:
         self.rows = []
         self.stage = "?"
         self._mark = time.perf_counter()
-        self._orig = ros_server.athlete_method
+        self._orig = gateway_runtime.athlete_method
 
     def mark(self):
         self._mark = time.perf_counter()
@@ -103,23 +104,23 @@ def frags(n):
 
 def build_login_stream(rec):
     """Bodies the gateway sends for one existing-account login (no network)."""
-    gate = ros_server.GateUDP.__new__(ros_server.GateUDP)
-    ros_server.GateUDP.__init__(gate, 0)
+    gate = udp_gateway.GateUDP.__new__(udp_gateway.GateUDP)
+    udp_gateway.GateUDP.__init__(gate, 0)
     addr = ("trace", 1)
     sent = []
     gate._send_bundle = lambda a, body, seq, key: sent.append((rec.stage, body))
     loop = FakeLoop()
-    real_get_loop = ros_server.asyncio.get_event_loop
-    ros_server.asyncio.get_event_loop = lambda: loop
+    real_get_loop = gateway_runtime.asyncio.get_event_loop
+    gateway_runtime.asyncio.get_event_loop = lambda: loop
     bundles = []
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            ros_server.athlete_method = rec
-            # 1. Account.handshake reply (ros_server.py, SWITCH_TO=athlete branch)
+            gateway_runtime.athlete_method = rec
+            # 1. Account.handshake reply (athlete create, SWITCH_TO=athlete)
             rec.stage = "createBasePlayer"
             rec.mark()
             t0 = time.perf_counter()
-            body = b"\x04\x00" + ros_server.athlete_create_message()
+            body = b"\x04\x00" + gateway_runtime.athlete_create_message()
             bundles.append(("resetEntities + createBasePlayer(Athlete)", len(body),
                             (time.perf_counter() - t0) * 1000))
             # 2. _send_enter_hall_calls (HALL_DELAY later): login bundle + scheduled enterHall
@@ -142,8 +143,8 @@ def build_login_stream(rec):
                 else:
                     bundles.append((f"timer +{delay}s: {getattr(fn, '__name__', fn)} (not built)", 0, 0.0))
     finally:
-        ros_server.athlete_method = rec._orig
-        ros_server.asyncio.get_event_loop = real_get_loop
+        gateway_runtime.athlete_method = rec._orig
+        gateway_runtime.asyncio.get_event_loop = real_get_loop
     for r in rec.rows:              # enterHall is encoded in _send_enter_hall_calls, sent by the timer
         if r["name"] == "enterHall":
             r["stage"] = "enterHall"
@@ -154,7 +155,7 @@ def build_supply_reply(rec, gate, addr):
     out = []
     py = athlete_requests.py
     with contextlib.redirect_stdout(io.StringIO()):
-        ros_server.athlete_method = rec
+        gateway_runtime.athlete_method = rec
         try:
             for label in ("queryAvailableSupplement reply (cold)", "queryAvailableSupplement reply (warm)"):
                 rec.stage = label
@@ -163,7 +164,7 @@ def build_supply_reply(rec, gate, addr):
                 body = gate._athlete_request(addr, "queryAvailableSupplement", b"")
                 out.append((label, len(body), (time.perf_counter() - t0) * 1000))
         finally:
-            ros_server.athlete_method = rec._orig
+            gateway_runtime.athlete_method = rec._orig
     info = athlete_requests.supplement_info()
     times = []
     for _ in range(20):

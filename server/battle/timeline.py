@@ -29,8 +29,8 @@ _LEGACY_WARMUP_ENV = "BATTLE_PREPARE"
 
 _DEFAULTS = {
     "warmup": 3.0,
-    "boarding": 2.0,
-    "flight": 8.0,
+    "boarding": 6.0,
+    "flight": 85.0,
     "play": 0.0,
 }
 

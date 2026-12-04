@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LOGS="${ROOT}/logs"
+LOGS="${ROOT}/runtime/logs"
 
 stop_pidfile() {
   local file="$1"
@@ -22,6 +22,9 @@ stop_pidfile "${LOGS}/dns.pid"
 stop_pidfile "${LOGS}/server.pid"
 
 # Fallback: match by script name (dev machines without pid files).
+pkill -f 'network.dns.server' 2>/dev/null || true
 pkill -f 'dns_server.py' 2>/dev/null || true
+pkill -f 'bigworld_gateway/main.py' 2>/dev/null || true
+pkill -f 'bigworld_gateway\\main.py' 2>/dev/null || true
 pkill -f 'ros_server.py' 2>/dev/null || true
 echo "Stopped."

@@ -42,17 +42,20 @@ Requests: lane 6 — per-session identity (login uid, nickname) instead of the g
 
 **2 Economy & meta.** Many rows are NOT TESTED only: Depot categories (22.04–22.08, 22.10, 22.13–22.15),
 skins (23.05–23.13), shop edge cases (24.04, 24.06, 24.11, 24.13, 24.14), Supreme (25.04–25.15).
-Known bugs: Supreme monthly page blank (box dates before the device clock), daily sign-in popup returns every
-login (`signAwardTime` stream bug, LOBBY_FINDINGS §5). Missions (27.05–27.08, 27.13, 27.14) are not investigated.
-Requests: lane 7 (31.16) — per-player mail exists on RoS_Server: GET /api/v1/gateway/accounts/{uid}/mail (lobby_mail.json field names, ids >= 1000000) and POST .../mail/{id}/claim (grants the props once, returns {"props"}); please merge it into `lobby_mail.Mailbox` via two new `account_link` calls. Bug: linked top-up calls account_link.purchase(-total) and the backend answers 422 (price must be >= 0), so Top-Up never credits a linked account (ros_server.py `_topup_reply`); tell lane 7 if you want a backend top-up route for it.
+Known bugs: Supreme monthly page blank (box dates before the device clock): client-side only, needs the
+`client/patch_tools/patch_month_supplement.py` override on a device dated after 2022-12-30 (gateway still serves box 9782).
+Daily sign-in popup every login: fixed in code 2026-12-02 (`SIGNIN_SYNC` was off in `config.cmd`; the day is now the
+game day plus the real day, LOBBY_FINDINGS §5), device check pending. Missions (27.05–27.08, 27.13, 27.14) = Activity
+Points, CODED with a dev-default table.
+Requests: lane 7 (31.16) — done another way: when the link is on, the mailbox is RoS_Server's own (`/mails` routes, RO-117), and the support-page mail (`/mail`) now writes into the same table, so no merge into `lobby_mail.Mailbox` is needed (it would list each mail twice). Bug: linked top-up calls account_link.purchase(-total) and the backend answers 422 (price must be >= 0), so Top-Up never credits a linked account (ros_server.py `_topup_reply`); tell lane 7 if you want a backend top-up route for it.
 
 **3 Match flow.** Run first, since lanes 4 and 5 test inside a match. In flight now: 19.06 victory, 19.07 defeat,
 14.15 final zone and Exit -> lobby, via `tools/cycles/ld_debug_match.ps1 -TapPlay -TapStart -RequireLobby -ZoneTest`.
 Then 05.10 cancel matchmaking, 05.05 (is map 700 Ghillie Island?), 06.x waiting area, 07.10 auto parachute.
 Solo-only rows (05.02–05.04, 05.11–05.15, 20.02–20.08) wait for lane 6.
-Requests: lane 6 — per-room clock for plane t0, zone t0 + white centre, rank/total from `match.room` (docs/MULTIPLAYER_DESIGN.md §7, §10). Not needed for 18.01/18.02. Also lane 7 (31.03, 31.11, 34.04) — the gateway never POSTs match results; RoS_Server accepts them at POST /api/v1/gateway/accounts/{uid}/matches (GatewayMatchReport).
-lane 1 — in `Match.finish` call `exp = profile_screens.grant_match_exp(gid, rank, total, kills)` and put `exp` in
-`result_call`'s row `"exp"` (21.07/21.08; the lobby adds it with the level-up popup at its next profile sync).
+Requests: lane 6 — per-room clock for plane t0, zone t0 + white centre, rank/total from `match.room` (docs/MULTIPLAYER_DESIGN.md §7, §10). Not needed for 18.01/18.02. Done 2026-12-02 (CODED, device check open): lane 7 (31.03, 31.11, 34.04) — both match ends POST one GatewayMatchReport
+through `account_link.record_match` (`battle/results/report.py`: own thread when linked, api_client timeouts, link off = no
+call); lane 1 — both match ends call `profile_screens.grant_match_exp` and send `exp` in `result_call`'s row `"exp"` (21.07/21.08).
 
 **4 Combat & inventory.** Start with the single-player inventory loop: map 700 loot spawn table (12.01),
 armor/helmet on pickup (12.15, 12.16), healing (11.04–11.08), drop (12.13, 10.32), reload and ammo
