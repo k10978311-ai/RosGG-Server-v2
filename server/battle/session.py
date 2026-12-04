@@ -16,8 +16,8 @@ import time
 import traceback
 from pathlib import Path
 
-import account_link
-import athlete_requests
+import infrastructure.api.account_link as account_link
+import protocol.athlete.requests as athlete_requests
 from battle import player_entity
 from battle.flow import MatchFlow
 from battle.timeline import MatchTimeline, load_phase_durations
@@ -54,6 +54,24 @@ IN_WORLD_REQUESTS = ("verifyClientValue", "reqFallFollowCurrentInfo", "switchOpe
 def in_world_requests():
     raw = os.environ.get("MATCH_START_REQUESTS", "")
     return {n.strip() for n in raw.split(",") if n.strip()} or set(IN_WORLD_REQUESTS)
+
+
+def _public_match_allowed():
+    """Solo stays allowed unless an operator turns that mode off. A bad config file must not block START."""
+    try:
+        import modules.teams.service as teams
+        from gameplay.platform import public_start_allowed
+        from gameplay.queues import note_public_start
+
+        party = teams.team_of(account_link.current_gid())
+        size = teams.effective_size(account_link.current_gid())
+        mode_int = party.get("mode") if party else None
+        if not public_start_allowed(size):
+            return False
+        note_public_start(account_link.current_gid(), size, mode_int)
+    except Exception as exc:
+        print("      [BASEAPP] mode check skipped: %r" % (exc,))
+    return True
 
 class HallMatchSession:
     """Athlete base calls from the hall START button through matchBattleGround."""
@@ -104,6 +122,13 @@ class HallMatchSession:
         if name == "matchBattleGround":
             if rd.i < len(rd.b):
                 rd.i8()
+            if not _public_match_allowed():
+                gid = account_link.current_gid()
+                print("      [BASEAPP] matchBattleGround refused: mode availability")
+                return (
+                    athlete_method("syncReadyState", struct.pack("<QBB", gid, 0, 0))
+                    + athlete_method("syncMatchState", struct.pack("<hqB", 0, 0, 0) + py(None))
+                )
             print(f"      [BASEAPP] matchBattleGround -> ENTERING")
             bf = self._gate._last_bf.get(addr)
             if bf is not None:
@@ -198,6 +223,13 @@ class MatchSession:
         self.timeline = MatchTimeline(load_phase_durations())
         self.flow = MatchFlow(self)
         self.flow.attach_timeline(self.timeline)
+        self.diagnostics = None
+        try:
+            from battle.diagnostics import attach
+
+            attach(self)
+        except Exception:
+            self.diagnostics = None
         # The match clock starts when the client is in the world (first non-origin position report,
         # LOBBY_FINDINGS "Auto timeline"), not when the modules load: entities sent during the map
         # loading screen were never seen and the whole match ran before the player arrived.
@@ -236,6 +268,12 @@ class MatchSession:
         if not isinstance(body, (bytes, bytearray)):
             raise TypeError("enqueue expects bytes")
         self._queue.append(bytes(body))
+        diag = getattr(self, "diagnostics", None)
+        if diag is not None:
+            try:
+                diag.on_outbound(bytes(body))
+            except Exception:
+                pass
         self.flush()
 
     def flush(self):
@@ -309,6 +347,12 @@ class MatchSession:
         """
         if self.closed:
             return None
+        diag = getattr(self, "diagnostics", None)
+        if diag is not None:
+            try:
+                diag.on_inbound(int(msgid), payload)
+            except Exception:
+                pass
         if not self.client_ready and 0x80 <= msgid <= 0xBF:
             self._start_on_avatar_request(msgid, payload)
         for key, handler in list(self._inbound):
@@ -362,7 +406,7 @@ class MatchSession:
         switchOperateMode, onDtsSelectStart, jumpEnd, onGetFallDamage arrive at +81..85 s, between
         the last loading frame and the first in-world frame. No position report came at all."""
         try:
-            import battle_flow
+            import battle.wire as battle_flow
 
             req = battle_flow.decode_request(msgid, payload)
         except Exception:
@@ -396,6 +440,12 @@ class MatchSession:
         self.client_ready = True
         self._log("      [BATTLE SESSION] match start: %s" % reason)
         self.timeline.start(self)
+        try:
+            from battle.diagnostics.report import start_debug_pulse
+
+            start_debug_pulse(self)
+        except Exception as exc:
+            self._log("      [DEBUG] pulse not started: %r" % (exc,))
         return True
 
     # ---- lifecycle ------------------------------------------------------------------
@@ -416,6 +466,16 @@ class MatchSession:
             except Exception as e:
                 self._log(f"      [BATTLE SESSION] close hook failed: {e!r}")
         self._close_hooks.clear()
+        diag = getattr(self, "diagnostics", None)
+        if diag is not None:
+            try:
+                diag.on_close()
+                from battle.diagnostics.report import format_report
+
+                for line in format_report(diag).splitlines():
+                    self._log("      [DEBUG] %s" % line)
+            except Exception:
+                pass
         self.closed = True
         self._queue.clear()
         self._inbound.clear()
@@ -435,15 +495,34 @@ class MatchSession:
         self.modules.clear()
 
 
-def load_battle_modules(session, modules_dir=None, *, log=print):
-    """Import ``*.py`` from battle/modules/ and call ``register(session)``.
+def _register_loaded(session, module, label, log, loaded):
+    register = getattr(module, "register", None)
+    if register is None:
+        log(f"      [BATTLE SESSION] skip module {label}: no register()")
+        return
+    register(session)
+    session.modules.append(module)
+    loaded.append(module)
+    log(f"      [BATTLE SESSION] loaded module {label}")
 
-    Missing directory = no modules (legacy path only). A module that raises
-    during import or register is logged; the session continues.
-    """
-    root = Path(modules_dir) if modules_dir is not None else DEFAULT_MODULES_DIR
-    if not root.is_dir():
-        return []
+
+def _load_feature_packages(session, log):
+    import importlib
+
+    from battle.features import FEATURES
+
+    loaded = []
+    for _stem, name in FEATURES:
+        try:
+            module = importlib.import_module(name)
+            _register_loaded(session, module, name, log, loaded)
+        except Exception as e:
+            log(f"      [BATTLE SESSION] module {name} failed: {e!r}")
+            log(traceback.format_exc())
+    return loaded
+
+
+def _load_directory(session, root, log):
     loaded = []
     for path in sorted(root.glob("*.py")):
         if path.name.startswith("_"):
@@ -455,21 +534,30 @@ def load_battle_modules(session, modules_dir=None, *, log=print):
                 log(f"      [BATTLE SESSION] skip module {path.name}: no loader")
                 continue
             module = importlib.util.module_from_spec(spec)
-            # Register before executing: @dataclass (results.py) looks its module up in sys.modules,
-            # and without this the module failed to import, so results never loaded live.
             sys.modules[mod_name] = module
             spec.loader.exec_module(module)
-            register = getattr(module, "register", None)
-            if register is None:
-                log(f"      [BATTLE SESSION] skip module {path.name}: no register()")
-                continue
-            register(session)
-            session.modules.append(module)
-            loaded.append(module)
-            log(f"      [BATTLE SESSION] loaded module {path.name}")
+            _register_loaded(session, module, path.name, log, loaded)
         except Exception as e:
             log(f"      [BATTLE SESSION] module {path.name} failed: {e!r}")
             log(traceback.format_exc())
+    return loaded
+
+
+def load_battle_modules(session, modules_dir=None, *, log=print):
+    """Register in-match features.
+
+    The default list is ``battle.features``. An explicit directory is only for
+    tests that drop temporary modules in a temp folder. A missing directory
+    loads nothing.
+    """
+    package_modules = Path(__file__).resolve().parent / "modules"
+    root = Path(modules_dir) if modules_dir is not None else DEFAULT_MODULES_DIR
+    if modules_dir is None and root.resolve() == package_modules.resolve():
+        loaded = _load_feature_packages(session, log)
+    elif not root.is_dir():
+        return []
+    else:
+        loaded = _load_directory(session, root, log)
     # MATCH_START=immediate starts the timeline now (tests, debugging); the default waits for the
     # client's first position report (MatchSession.on_client_position).
     if loaded and os.environ.get("MATCH_START", "client") == "immediate" and hasattr(session, "start_match"):

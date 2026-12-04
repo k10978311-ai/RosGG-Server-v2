@@ -21,9 +21,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 SERVER = os.path.join(ROOT, "bigworld_gateway", "server")
 sys.path.insert(0, SERVER)
 
-import athlete_requests as reqs  # noqa: E402
-import perf_monitor  # noqa: E402
-import supply_cache  # noqa: E402
+import protocol.athlete.requests as reqs  # noqa: E402
+import infrastructure.monitoring.perf_monitor as perf_monitor  # noqa: E402
+import modules.supply.cache as supply_cache  # noqa: E402
 
 OUT = os.path.join(ROOT, "reports", "performance", "gateway_supply_bench.json")
 

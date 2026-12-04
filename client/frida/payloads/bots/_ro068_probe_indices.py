@@ -14,8 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[5]
 sys.path.insert(0, str(ROOT / "bigworld_gateway" / "server"))
 
-import battle_flow as bf  # noqa: E402
-import bwdefs  # noqa: E402
+import battle.wire as bf  # noqa: E402
+import protocol.codecs.bwdefs as bwdefs  # noqa: E402
 
 _FL = {
     "CELL_PRIVATE": 0,
@@ -40,7 +40,7 @@ _FL = {
 
 def main() -> None:
     out = Path(__file__).with_name("entities_out")
-    extract = ROOT / "bigworld_gateway" / "server" / "extract" / "entities_out"
+    extract = ROOT / "bigworld_gateway" / "resources" / "extract" / "entities_out"
     for fn, label in (("430_9c05fc29.bin", "avatar"), ("321_7855a65a.bin", "bga"), ("130_3298c23a.bin", "robot")):
         text = (extract / fn).read_text(encoding="utf-8", errors="replace")
         m = re.search(r"<Volatile>[\s\S]*?</Volatile>", text)

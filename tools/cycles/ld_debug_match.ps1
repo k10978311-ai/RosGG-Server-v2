@@ -36,6 +36,8 @@ Write-Host "=== ld_debug_match serial=$serial pc=$RosPcIp ==="
 $size = (& $adb @A shell wm size) -join " "
 $ScreenW, $ScreenH = 1600, 900
 if ($size -match "(\d+)x(\d+)") { $ScreenW, $ScreenH = [int]$Matches[1], [int]$Matches[2] }
+# The game runs in landscape. A portrait-configured instance reports e.g. 1080x1920 here.
+if ($ScreenH -gt $ScreenW) { $ScreenW, $ScreenH = $ScreenH, $ScreenW }
 Write-Host "screen ${ScreenW}x${ScreenH}"
 function Tap([int]$x, [int]$y, [string]$what) {
     $sx = [int]($x * $ScreenW / 1600); $sy = [int]($y * $ScreenH / 900)
@@ -53,7 +55,8 @@ function Tap([int]$x, [int]$y, [string]$what) {
 & $adb @A logcat -c | Out-Null
 & $adb @A shell "monkey -p $pkg -c android.intent.category.LAUNCHER 1" | Out-Null
 
-$serverLog = Join-Path $Logs "server.log"
+$serverLog = Join-Path $V2 "runtime\logs\server.log"          # start.cmd writes here
+if (-not (Test-Path $serverLog)) { $serverLog = Join-Path $Logs "server.log" }
 $serverTail0 = ""
 if (Test-Path $serverLog) { $serverTail0 = Get-Content $serverLog -Raw -ErrorAction SilentlyContinue }
 

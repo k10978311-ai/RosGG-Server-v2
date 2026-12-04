@@ -33,3 +33,29 @@ __pycache__/
 
 # Local match results (runtime data, results.py when not linked)
 server/match_results.jsonl
+
+# V3 runtime and secrets. Live account data, captures, logs and keys stay out of git.
+runtime/data/*
+runtime/captures/*
+runtime/cache/*
+runtime/logs/*
+runtime/backups/*
+runtime/triggers/*
+!runtime/data/.gitkeep
+!runtime/captures/.gitkeep
+!runtime/cache/.gitkeep
+!runtime/logs/.gitkeep
+!runtime/triggers/.gitkeep
+server/runtime/accounts/*
+server/runtime/social/*
+server/runtime/mail/*
+server/runtime/captures/*
+!server/runtime/accounts/.gitkeep
+!server/runtime/social/.gitkeep
+!server/runtime/mail/.gitkeep
+!server/runtime/captures/.gitkeep
+secrets/*
+!secrets/.gitkeep
+
+# downloaded tools (gnirehtet, apktool)
+tools_dl/

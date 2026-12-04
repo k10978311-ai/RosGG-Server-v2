@@ -33,3 +33,14 @@ Result: phone logs in with Guest, loads the lobby (hall in ~32 s), hero + curren
 - Star Supply shows "coming soon"; Supply `getSupplementData(None)` -> ExtraGiftParam error when opening UIMonthlySupplyPackage.
 - DRAW 1x/10x buttons send nothing (Looks Supply); needs investigation (UIMonthlySupplyPackage/ExtraGiftParam error on open).
 - START does nothing yet (no match request handling).
+
+## Hall relog loop: inactivity timeout override (2026-12-01, verified on the Note10+)
+- Symptom: stuck on the loading screen after PLAY. `enterHall` is sent, the hall scene blocks the game thread 45-48 s,
+  the client drops with `REASON_INACTIVITY` (limit `const.CLIENT_INACTIVE_DEFAULT_TIME` = 40 s), logs in again and
+  reloads the hall every ~49 s. A cool phone and `HALL_THEME_ID=0` did not help; the gateway cannot change the timer.
+- Fix: loose script override `common/const.nxs` raising DEFAULT 40 -> 120 s and HALL 30 -> 60 s (match 15 s unchanged):
+  `python -I client/patch_tools/patch_inactivity_timeout.py <script.npk from patch OBB> <out> --key <neox_rotor_key.txt>`
+  then `adb push <out>/common/const.nxs /storage/emulated/0/Android/data/com.netease.chiji.dev/files/netease/h45na/script/common/`
+  (Git Bash: `MSYS_NO_PATHCONV=1`). Undo: delete that file.
+- Result: no REASON_INACTIVITY, lobby loads and Depot/Supply respond. Side effect: a dead server is noticed after 120 s
+  on loading screens instead of 40 s.

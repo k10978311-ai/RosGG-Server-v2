@@ -22,15 +22,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import struct
 from typing import Callable, NamedTuple, Optional
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_EXTRACT = os.path.join(_HERE, "..", "extract", "battle_cell_exposed.json")
+from core.paths import EXTRACT_DIR
+
+_EXTRACT = os.path.join(os.fspath(EXTRACT_DIR), "battle_cell_exposed.json")
 
 # Framing / bounds (untrusted input).
 MSGID_MIN = 0x80
 MSGID_MAX = 0xBF
+BASE_MSGID_MIN = 0xC0
+BASE_MSGID_MAX = 0xFE
+BASE_DIRECT = 61  # Verified live: 0xFD 0x7B = 61+123 = 184 (requestLeaveDynamicSpace)
 MAX_VAR16_LEN = 0xFFFF
 MAX_ENTITY_ID = 0xFFFFFFFF
 MAX_LOG_HEX = 64
@@ -38,11 +43,13 @@ MAX_LOG_HEX = 64
 # Entity id ranges used by this gateway (same as battle.session / battle_flow).
 SPACE_ENTITY_ID = int(os.environ.get("SPACE_ENTITY_ID", "20001"))
 PLANE_ENTITY_ID = int(os.environ.get("PLANE_ENTITY_ID", "20002"))
+AVATAR_ENTITY_ID = int(os.environ.get("AVATAR_ID", "20003"))
 PROP_ID_BASE = int(os.environ.get("PROP_ENTITY_ID_BASE", "30000"))
 
 # Avatar client table vs raw .def (LOBBY_FINDINGS / RO-057).
 # One shift rule for every decoder: battle_flow holds it with the evidence.
-from battle_flow import EXPOSED_SHIFT, EXPOSED_SHIFT_FROM  # noqa: E402
+from battle.wire import EXPOSED_SHIFT, EXPOSED_SHIFT_FROM  # noqa: E402
+import protocol.codecs.bwdefs as bwdefs  # noqa: E402
 
 # Suspected client position path; layout not verified for this task.
 CLIENT_INTERFACE_POSITION_MSG = 3
@@ -51,6 +58,7 @@ POSITION_LAYOUT_STATUS = "unknown"
 LogFn = Callable[..., None]
 
 _tables = None
+_base_methods = None
 _unknown_logged: set[str] = set()
 _position_logged = False
 
@@ -324,6 +332,204 @@ def encode_call(entity: str, method: str, entity_id: int, args: bytes = b"") -> 
     length = _bound_len(len(payload))
     payload = payload[:length]
     return bytes([msgid]) + struct.pack("<H", length) + payload
+
+
+def _load_base() -> list[dict]:
+    """Build exact BattleGroundAvatar exposed BaseMethods table (self-closing XML aware)."""
+    global _base_methods
+    if _base_methods is not None:
+        return _base_methods
+    defs = bwdefs.shared()
+    chain: list[str] = []
+    seen: set[str] = set()
+
+    def walk(ent: str) -> None:
+        if ent in seen:
+            return
+        seen.add(ent)
+        txt = defs.text(ent)
+        m = re.search(r"<Parent>\s*(\w+)\s*</Parent>", txt)
+        if m:
+            walk(m.group(1))
+        imp = re.search(r"<Implements>(.*?)</Implements>", txt, re.S)
+        if imp:
+            for iface in re.findall(r"<Interface>\s*(\w+)\s*</Interface>", imp.group(1)):
+                walk(iface)
+        chain.append(ent)
+
+    walk("BattleGroundAvatar")
+    out: list[dict] = []
+    for ent in chain:
+        sec = defs.section(defs.text(ent), "BaseMethods")
+        if not sec:
+            continue
+        pos = 0
+        while pos < len(sec):
+            m = re.search(r"<(\w+)(?:\s*/>|>)", sec[pos:])
+            if not m:
+                break
+            tag = m.group(1)
+            if m.group(0).endswith("/>"):
+                pos += m.end()
+                continue
+            end_tag = f"</{tag}>"
+            end_i = sec.find(end_tag, pos + m.end())
+            if end_i < 0:
+                pos += m.end()
+                continue
+            body = sec[pos + m.end():end_i]
+            pos = end_i + len(end_tag)
+            if re.search(r"<Exposed\b[^>]*/\s*>", body):
+                args = [" ".join(a.split()) for a in re.findall(r"<Arg>\s*(.*?)\s*</Arg>", body, re.S)]
+                out.append({"index": len(out), "name": tag, "args": args, "owner": ent})
+    _base_methods = out
+    return _base_methods
+
+
+def decode_base(msgid: int, payload: bytes, *, log: Optional[LogFn] = None) -> Optional[CellCall]:
+    """Decode one BattleGroundAvatar BaseMethod call (``0xC0..0xFE``). Never raises."""
+    log = log or (lambda *_a, **_k: None)
+    try:
+        if payload is None:
+            payload = b""
+        elif not isinstance(payload, (bytes, bytearray)):
+            payload = bytes(payload)
+        msgid = int(msgid) & 0xFF
+        if not (BASE_MSGID_MIN <= msgid <= BASE_MSGID_MAX):
+            return None
+        if len(payload) > MAX_VAR16_LEN:
+            return None
+        tab = _load_base()
+        j = msgid - BASE_MSGID_MIN
+        args = bytes(payload)
+        if j < BASE_DIRECT:
+            k = j
+        else:
+            if not args:
+                _log_once(
+                    f"basetrunc:{msgid:02x}",
+                    f"      [BATTLE] ignore truncated base msgid=0x{msgid:02x} payload={_hex_preview(payload)}",
+                    log,
+                )
+                return None
+            k = BASE_DIRECT + ((j - BASE_DIRECT) << 8) + args[0]
+            args = args[1:]
+        if k < 0 or k >= len(tab):
+            _log_once(
+                f"baseidx:{k}",
+                f"      [BATTLE] ignore unknown BattleGroundAvatarBase exposed#{k} msgid=0x{msgid:02x}",
+                log,
+            )
+            return None
+        meta = tab[k]
+        return CellCall(AVATAR_ENTITY_ID, "BattleGroundAvatarBase", meta["name"], args, True)
+    except Exception as exc:  # noqa: BLE001
+        _log_once(f"baseerr:{type(exc).__name__}", f"      [BATTLE] base decode error: {exc}", log)
+        return None
+
+
+def decode_any(msgid: int, payload: bytes, *, log: Optional[LogFn] = None) -> Optional[CellCall]:
+    """Decode either a CellMethod (``0x80..0xBF``) or a BaseMethod (``0xC0..0xFE``)."""
+    msgid = int(msgid) & 0xFF
+    if MSGID_MIN <= msgid <= MSGID_MAX:
+        return decode(msgid, payload, log=log)
+    if BASE_MSGID_MIN <= msgid <= BASE_MSGID_MAX:
+        return decode_base(msgid, payload, log=log)
+    return None
+
+
+def encode_base_call(method: str, args: bytes = b"") -> tuple[int, bytes]:
+    """Build ``(msgid, payload)`` for a BattleGroundAvatar BaseMethod call (tests / helpers)."""
+    tab = _load_base()
+    idx = next(m["index"] for m in tab if m["name"] == method)
+    args = bytes(args or b"")
+    if idx < BASE_DIRECT:
+        return BASE_MSGID_MIN + idx, args
+    k = idx - BASE_DIRECT
+    msgid = BASE_MSGID_MIN + BASE_DIRECT + (k >> 8)
+    payload = bytes([k & 0xFF]) + args
+    return msgid, payload[:MAX_VAR16_LEN]
+
+
+def encode_base_frame(method: str, args: bytes = b"") -> bytes:
+    """Build a framed ``msgid|var16|payload`` BaseMethod call."""
+    msgid, payload = encode_base_call(method, args)
+    return bytes([msgid]) + struct.pack("<H", len(payload)) + payload
+
+
+class ArgReader:
+    """Bounds-checked BigWorld argument cursor shared by battle modules."""
+
+    def __init__(self, data: bytes):
+        self.b = bytes(data or b"")
+        self.i = 0
+
+    def remaining(self) -> int:
+        return max(0, len(self.b) - self.i)
+
+    def _fixed(self, fmt: str):
+        size = struct.calcsize(fmt)
+        if self.i + size > len(self.b):
+            raise ValueError(f"truncated {fmt} at {self.i}/{len(self.b)}")
+        v = struct.unpack_from(fmt, self.b, self.i)[0]
+        self.i += size
+        return v
+
+    def i8(self) -> int:
+        return int(self._fixed("<b"))
+
+    def u8(self) -> int:
+        return int(self._fixed("<B"))
+
+    def bool(self) -> bool:
+        return self.u8() != 0
+
+    def i16(self) -> int:
+        return int(self._fixed("<h"))
+
+    def u16(self) -> int:
+        return int(self._fixed("<H"))
+
+    def i32(self) -> int:
+        return int(self._fixed("<i"))
+
+    def u32(self) -> int:
+        return int(self._fixed("<I"))
+
+    def i64(self) -> int:
+        return int(self._fixed("<q"))
+
+    def u64(self) -> int:
+        return int(self._fixed("<Q"))
+
+    def f32(self) -> float:
+        return float(self._fixed("<f"))
+
+    def vec3(self) -> tuple[float, float, float]:
+        if self.i + 12 > len(self.b):
+            raise ValueError(f"truncated vec3 at {self.i}/{len(self.b)}")
+        v = struct.unpack_from("<fff", self.b, self.i)
+        self.i += 12
+        return (float(v[0]), float(v[1]), float(v[2]))
+
+    def blob(self) -> bytes:
+        if self.i >= len(self.b):
+            raise ValueError(f"truncated blob len at {self.i}/{len(self.b)}")
+        n = self.b[self.i]
+        self.i += 1
+        if n == 0xFF:
+            if self.i + 3 > len(self.b):
+                raise ValueError(f"truncated ext blob len at {self.i}/{len(self.b)}")
+            n = int.from_bytes(self.b[self.i:self.i + 3], "little")
+            self.i += 3
+        if self.i + n > len(self.b):
+            raise ValueError(f"truncated blob body {n} at {self.i}/{len(self.b)}")
+        v = self.b[self.i:self.i + n]
+        self.i += n
+        return v
+
+    def string(self) -> str:
+        return self.blob().decode("utf-8", errors="replace")
 
 
 class PositionTracker:

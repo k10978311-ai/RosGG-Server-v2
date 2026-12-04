@@ -1,0 +1,11 @@
+[project]
+name = "bigworld-gateway"
+version = "3.0.0"
+description = "Rules of Survival original-client gateway"
+requires-python = ">=3.12"
+readme = "README.md"
+
+[tool.pytest.ini_options]
+pythonpath = ["server"]
+testpaths = ["tests"]
+

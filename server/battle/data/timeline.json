@@ -1,7 +1,7 @@
 {
-  "_comment": "Gateway match phase durations in seconds. Not original RoS values. Reference only: app/game/rules.py countdown=3, drop_time=8.",
+  "_comment": "Gateway match phase durations in seconds. Not original RoS values. boarding 6 s: the client must load the Plane entity before planeID boards it (LOBBY_FINDINGS update 21). flight 85 s: the jet crosses the map (route about 42000 units at 500 units/s) with a jump window of 10-90 % (2026-11-30: 8 s gave no time to board and forced every player out).",
   "warmup": 30.0,
-  "boarding": 2.0,
-  "flight": 8.0,
+  "boarding": 6.0,
+  "flight": 85.0,
   "play": 0.0
 }

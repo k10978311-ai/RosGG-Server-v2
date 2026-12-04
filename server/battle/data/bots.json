@@ -1,11 +1,15 @@
 {
-  "_comment": "Gateway-local Solo BR bot roster for first playable (RO-069). Static Robot type 58 create only — not original RoS AI. Walk sync (0x58) and combat are out of scope.",
+  "_comment": "Gateway-local Solo roster. Server-side movement, loot and combat live in battle/bots/behavior.py. Client walk sync (0x58) is still unknown.",
   "seed": 69,
   "map_id": 700,
   "hp": 100,
   "max_hp": 100,
   "level": 1,
-  "anchor": [845.0, 50.0, -2467.0],
+  "anchor": [
+    10813.0,
+    -973.0,
+    -2095.0
+  ],
   "yaw": 0.5,
   "spacing": 4.0,
   "nicknames": [
@@ -37,15 +41,49 @@
     "Bot26",
     "Bot27",
     "Bot28",
-    "Bot29"
+    "Bot29",
+    "Bot30",
+    "Bot31",
+    "Bot32",
+    "Bot33",
+    "Bot34",
+    "Bot35",
+    "Bot36",
+    "Bot37",
+    "Bot38",
+    "Bot39",
+    "Bot40",
+    "Bot41",
+    "Bot42",
+    "Bot43",
+    "Bot44",
+    "Bot45",
+    "Bot46",
+    "Bot47",
+    "Bot48",
+    "Bot49",
+    "Bot50",
+    "Bot51",
+    "Bot52",
+    "Bot53",
+    "Bot54",
+    "Bot55",
+    "Bot56",
+    "Bot57",
+    "Bot58",
+    "Bot59"
   ],
-  "character_types": [20001, 20002],
+  "character_types": [
+    10002,
+    10006
+  ],
   "remaining_issues": [
-    "Live LDPlayer accept of masked Robot createEntity is unverified (RO-068)",
-    "detailedPosition (0x58) layout unknown — no continuous walk packets in this task",
+    "Live LDPlayer accept of Robot createEntity is unverified (RO-068)",
+    "detailedPosition (0x58) layout unknown — no continuous walk packets; movement is server-side",
     "forcedPosition (0x59) on Robot eid not live-tested — not used for walk",
-    "Combat / death / kill-feed deferred to RO-111+",
-    "In-game visibility + aliveNum need single ros_server with BATTLE_SPACE=off (ops check)",
-    "Plane boarding for bots (planeID) skipped for ground/prep visibility bar"
-  ]
+    "Client kill-feed for bot combat is unverified; server damage uses the weapon table",
+    "In-game visibility needs BOT_CLIENT_ENTITIES=on and a device check that does not crash",
+    "Bots ride the aircraft on the server clock; planeID is not sent while entities are hidden"
+  ],
+  "_comment_roster": "59 named bots for Solo 60-player fill (1 human + 59 bots). Server-side until BOT_CLIENT_ENTITIES=on."
 }

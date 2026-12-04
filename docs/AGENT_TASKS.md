@@ -1,4 +1,30 @@
-# Agent sprint — Phases B → C → D
+# Architecture V3 task status
+
+Status values: PENDING, ASSIGNED, IMPLEMENTING, REVIEW, TESTING, VERIFIED, DONE, BLOCKED.
+
+Baseline commit for this working tree: `95eaf16`. The tree was already dirty. This pass did not reset or commit it.
+
+| ID | Owner | Status | Result |
+|----|--------|--------|--------|
+| 01 | Core and bootstrap | DONE | `main.py` and `python -m server` call `core.bootstrap.main`. Container, config validation, service order, startup rollback. |
+| 02 | Network services | DONE | HTTP/HTTPS/stub/registry kept. TCP and UDP share one `SharedListeners` task so ports 20001 and 25000 are not bound twice. DNS remains its own process. |
+| 03 | GateUDP and protocol | DONE | Athlete methods live in `protocol/athlete/handlers/requests.py`. `datagram_received` still calls `self._dispatch_athlete`. Session globals live in `sessions.state`. |
+| 04 | Lobby and economy | DONE | Existing `server/modules/*` packages stay the business implementation. Handlers call them. No second wallet or inventory. |
+| 05 | Battle engine | DONE | `battle/wire.py` split into `battle/wire/codec.py` and `battle/wire/match.py`. Wire snapshots matched. Merging `solo_engine` into the live match is BLOCKED. |
+| 06 | Resources | DONE | Account JSON, captures, and the blowfish key file copied to `runtime/` and `secrets/` with matching SHA-256, then the `server/` copies removed. Certs and the login key are read from `secrets/` when that copy exists. `server/certs` and `server/server_keys` remain the fallback if `secrets/` is removed. |
+| 07 | Legacy removal | DONE | `server/ros_server.py` and `server/run_configured.py` removed. Configured launch is `scripts/run_configured.py`. |
+| 08 | Verification | TESTING | Unit tests and the offline login/Supply trace passed. The LDPlayer client pass is BLOCKED. |
+
+## BLOCKED
+
+| Item | Why |
+|------|-----|
+| LDPlayer / phone client | No emulator session was run. Do not treat login, Supply, Solo, or the return to lobby as device-verified. |
+| `solo_engine` consolidation | Nothing outside `solo_engine` imports it. The client match uses `battle.wire` and `battle.modules`. Replacing that path is a gameplay change. |
+
+---
+
+# Gameplay sprint — Phases B → C → D
 
 > **Function checklist work:** one agent per lane in [CHECKLIST_TASKS.md](CHECKLIST_TASKS.md), following
 > [`.claude/skills/ros-function-check/SKILL.md`](../.claude/skills/ros-function-check/SKILL.md). Take the LDPlayer

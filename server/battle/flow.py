@@ -92,6 +92,12 @@ class MatchFlow:
         at = self.now()
         self.stage = stage
         self.history.append((stage, at, reason))
+        log = getattr(self.session, "_log", print)
+        try:
+            from analytics.collector import collect
+            collect("match.stage", stage=stage, reason=str(reason)[:200])
+        except Exception:
+            log("      [FLOW] analytics dropped for stage %s" % stage)
         if stage == "waiting":
             self.started_at = at
         elif stage == "parachute":
@@ -100,11 +106,16 @@ class MatchFlow:
             self.landed_at = at
         elif stage == "results":
             self.ended_at = at
-        log = getattr(self.session, "_log", print)
         prev_at = self.history[-2][1] if len(self.history) > 1 else at
         log("      [FLOW] stage -> %s%s | after %.1fs | human_ready=%s bots_ready=%s slots=%s"
             % (stage, " (%s)" % reason if reason else "", at - prev_at, self.human_ready(),
                self.bots_ready, self.slots))
+        diag = getattr(self.session, "diagnostics", None)
+        if diag is not None:
+            try:
+                diag.on_stage(stage, reason, at)
+            except Exception:
+                log("      [FLOW] diagnostics dropped for stage %s" % stage)
         for callback in list(self._listeners[stage]):
             try:
                 callback(stage)
